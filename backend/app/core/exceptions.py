@@ -93,3 +93,19 @@ class RecipeNotFoundError(Exception):
         """
         super().__init__(f"Recipe {recipe_id} not found")
         self.recipe_id = recipe_id
+
+
+class InventionFailedError(Exception):
+    """Raised when neither the model nor any fallback yields a recipe that fits."""
+
+    def __init__(self, problems: list[str]) -> None:
+        """Store what the last candidate failed on.
+
+        Args:
+            problems: Validation problems of the last draft or fallback tried.
+        """
+        detail = "No recipe could be invented that fits these restrictions"
+        if problems:
+            detail += ": " + "; ".join(problems[:3])
+        super().__init__(detail)
+        self.problems = problems

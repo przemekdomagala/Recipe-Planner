@@ -3,7 +3,8 @@
 Pipeline:
 
 1. **Retrieve** a candidate pool with `recipe_search`, querying with the fridge contents
-   (phrased like the recipes' overview chunks).
+   (phrased like the recipes' overview chunks) and, as a second query, the user's wish;
+   the two result lists are merged by reciprocal rank fusion.
 2. **Analyze** each candidate deterministically: which ingredients the user has, which are
    missing, and which break the restrictions (`app.services.dietary`). Candidates with
    too many conflicts are dropped; the best of the rest go into the prompt.
@@ -37,13 +38,12 @@ from app.schemas import (
     FridgeResponse,
     FridgeSuggestion,
     RecipeSearchHit,
-    RecipeSearchRequest,
     normalize_ingredient_name,
 )
 from app.services.dietary import DietaryConstraints, Violation
 from app.services.ingredient_text import find_ingredient
 from app.services.llm import ChatMessage, ChatModel, Embedder
-from app.services.recipe_search import search_recipes
+from app.services.recipe_search import search_fused
 
 logger = logging.getLogger(__name__)
 
@@ -245,11 +245,17 @@ def _clean(value: str | None) -> str | None:
     return normalize_ingredient_name(value or "")[:_MAX_NAME_CHARS] or None
 
 
-def build_query(request: FridgeRequest) -> str:
-    """Retrieval query phrased like a recipe overview chunk, plus diet and wish."""
+def build_queries(request: FridgeRequest) -> list[str]:
+    """Retrieval queries: the fridge phrased like a recipe overview chunk, then the wish.
+
+    The wish gets its own query (fused with the first) because mixing it into the
+    ingredient list blurs both in a single embedding.
+    """
     diet = f"{request.diet.value.capitalize()} recipe" if request.diet else "Recipe"
-    query = f"{diet} with ingredients: {', '.join(request.ingredients)}"
-    return f"{query}\n{request.note}" if request.note else query
+    queries = [f"{diet} with ingredients: {', '.join(request.ingredients)}"]
+    if request.note:
+        queries.append(f"{diet}: {request.note}")
+    return queries
 
 
 def build_messages(
@@ -334,16 +340,14 @@ async def suggest_recipes(
         LLMError: If embedding fails or the chat model is unavailable.
     """
     kitchen = _Kitchen(request)
-    search = await search_recipes(
+    found = await search_fused(
         db,
-        RecipeSearchRequest(
-            query=build_query(request),
-            limit=settings.fridge_candidate_pool,
-            filters=request.filters,
-        ),
+        build_queries(request),
         embedder,
+        limit=settings.fridge_candidate_pool,
+        filters=request.filters,
     )
-    hits = {hit.recipe_id: hit for hit in search.results}
+    hits = {hit.recipe_id: hit for hit in found}
     recipes = await crud.recipe.get_recipes_by_ids(db, list(hits))
     candidates = sorted(
         (kitchen.analyze(recipe, hits[recipe.id]) for recipe in recipes),

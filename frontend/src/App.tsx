@@ -3,6 +3,7 @@ import { listIngredients, listRecipes, type Ingredient, type Recipe } from './ap
 import { AssistantPanel } from './components/AssistantPanel'
 import { FridgePanel } from './components/FridgePanel'
 import { IngredientForm } from './components/IngredientForm'
+import { InventionPanel } from './components/InventionPanel'
 import { MealPlanPanel } from './components/MealPlanPanel'
 import { RecipeForm } from './components/RecipeForm'
 import { RecipeList } from './components/RecipeList'
@@ -51,6 +52,7 @@ function App() {
         recipes={recipes}
       />
       <FridgePanel />
+      <InventionPanel recipes={recipes} onSaved={refresh} />
       <AssistantPanel />
       <div className="grid">
         <div>

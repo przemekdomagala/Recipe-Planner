@@ -65,6 +65,16 @@ class Settings(BaseSettings):
     # Token cap for the structured (JSON) suggestions reply.
     fridge_max_tokens: int = Field(default=1200, gt=0)
 
+    # --- Recipe invention ---------------------------------------------------------------
+    # Recipes retrieved (over all queries) as inspiration and fallback for an invention.
+    invention_candidate_pool: int = Field(default=12, ge=1, le=50)
+    # Best references put into the LLM prompt (besides the base recipe, if any).
+    invention_context_recipes: int = Field(default=4, ge=0, le=10)
+    # Times the model is shown what failed validation and asked to fix its recipe.
+    invention_max_repairs: int = Field(default=1, ge=0, le=3)
+    # Token cap for the structured (JSON) recipe reply.
+    invention_max_tokens: int = Field(default=1500, gt=0)
+
     # --- Meal planning & nutrition ------------------------------------------------------
     # Servings assumed for a recipe whose size can't be estimated (no recognized amounts).
     default_recipe_servings: int = Field(default=4, ge=1, le=12)
