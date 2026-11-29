@@ -2,6 +2,7 @@
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.schemas.common import OptionalText, Text
 from app.schemas.ingredient import IngredientRead
 
 
@@ -16,32 +17,24 @@ class RecipeIngredientCreate(BaseModel):
 class RecipeCreate(BaseModel):
     """Payload for creating a recipe."""
 
-    title: str = Field(min_length=1, max_length=200)
-    instructions: str = Field(min_length=1)
-    category: str | None = Field(default=None, max_length=64)
-    area: str | None = Field(default=None, max_length=64, description="Cuisine, e.g. Italian")
+    title: Text = Field(max_length=200)
+    instructions: Text
+    category: OptionalText = Field(default=None, max_length=64)
+    area: OptionalText = Field(default=None, max_length=64, description="Cuisine, e.g. Italian")
     tags: list[str] = Field(default_factory=list)
     ingredients: list[RecipeIngredientCreate] = Field(default_factory=list)
-
-    @field_validator("title", "instructions")
-    @classmethod
-    def strip_text(cls, value: str) -> str:
-        """Strip surrounding whitespace and reject text that is blank after stripping."""
-        stripped = value.strip()
-        if not stripped:
-            raise ValueError("must not be blank")
-        return stripped
-
-    @field_validator("category", "area")
-    @classmethod
-    def blank_to_none(cls, value: str | None) -> str | None:
-        """Strip optional labels and treat blank ones as missing."""
-        return (value or "").strip() or None
 
     @field_validator("tags")
     @classmethod
     def clean_tags(cls, value: list[str]) -> list[str]:
-        """Strip tags and drop blanks and duplicates, keeping the original order."""
+        """Strip tags and drop blanks and duplicates.
+
+        Args:
+            value: The submitted tags.
+
+        Returns:
+            The cleaned tags in their original order.
+        """
         return list(dict.fromkeys(tag.strip() for tag in value if tag.strip()))
 
     @field_validator("ingredients")
@@ -49,7 +42,17 @@ class RecipeCreate(BaseModel):
     def unique_ingredients(
         cls, value: list[RecipeIngredientCreate]
     ) -> list[RecipeIngredientCreate]:
-        """Reject recipes that list the same ingredient more than once."""
+        """Reject recipes that list the same ingredient more than once.
+
+        Args:
+            value: The submitted ingredient lines.
+
+        Returns:
+            The lines, unchanged.
+
+        Raises:
+            ValueError: If an ingredient id appears twice.
+        """
         ids = [item.ingredient_id for item in value]
         if len(ids) != len(set(ids)):
             raise ValueError("each ingredient may only be listed once per recipe")

@@ -19,7 +19,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 
-from app.models import Recipe
+from app.models.recipe import Recipe
 
 # "STEP 1", "Step 2:", "1.", "2)" at the start of a line in the source text.
 _STEP_HEADER = re.compile(r"^\s*(?:step\s*\d+\s*[:.)-]?|\d+\s*[.)])\s*", re.IGNORECASE)
@@ -46,7 +46,14 @@ class RecipeDocument:
 
     @classmethod
     def from_recipe(cls, recipe: Recipe) -> RecipeDocument:
-        """Build a document from a recipe whose ingredients are loaded."""
+        """Build a document from a recipe.
+
+        Args:
+            recipe: The recipe, with its ingredients loaded.
+
+        Returns:
+            Its text fields, with ingredient lines formatted.
+        """
         return cls(
             title=recipe.title,
             instructions=recipe.instructions,
@@ -69,7 +76,16 @@ class ChunkDraft:
 
 
 def format_ingredient(name: str, quantity: float | None, unit: str | None) -> str:
-    """Render an ingredient line, e.g. `200 g pasta`, `pinch salt` or `garlic`."""
+    """Render an ingredient line, e.g. `200 g pasta`, `pinch salt` or `garlic`.
+
+    Args:
+        name: Ingredient name.
+        quantity: Amount, if known.
+        unit: Unit or free-text measure, if any.
+
+    Returns:
+        The line, leaving out missing parts.
+    """
     amount = f"{quantity:g}" if quantity is not None else ""
     return " ".join(part for part in (amount, unit or "", name) if part)
 
@@ -96,7 +112,14 @@ def chunk_recipe(document: RecipeDocument, *, max_chars: int = 1000) -> list[Chu
 
 
 def _overview(document: RecipeDocument) -> str:
-    """Title + metadata + ingredient list as one block of text."""
+    """Render the title, metadata and ingredient list as one block of text.
+
+    Args:
+        document: The recipe text.
+
+    Returns:
+        The overview chunk's content.
+    """
     lines = [f"Recipe: {document.title}"]
     if document.category:
         lines.append(f"Category: {document.category}")
@@ -110,7 +133,14 @@ def _overview(document: RecipeDocument) -> str:
 
 
 def _steps(instructions: str) -> list[str]:
-    """Split instructions into steps: one per non-empty line, without "STEP n" headers."""
+    """Split instructions into steps: one per non-empty line, without "STEP n" headers.
+
+    Args:
+        instructions: The recipe's method.
+
+    Returns:
+        The steps with whitespace collapsed.
+    """
     steps = []
     for line in instructions.splitlines():
         step = " ".join(_STEP_HEADER.sub("", line).split())
@@ -120,7 +150,15 @@ def _steps(instructions: str) -> list[str]:
 
 
 def _pack(steps: list[str], *, max_chars: int) -> list[list[str]]:
-    """Greedily pack steps into windows of at most `max_chars`, overlapping by one step."""
+    """Greedily pack steps into windows of at most `max_chars`, overlapping by one step.
+
+    Args:
+        steps: The method's steps.
+        max_chars: Soft size limit of a window.
+
+    Returns:
+        The windows, each a list of steps (or sentence groups of overlong steps).
+    """
     pieces = [piece for step in steps for piece in _split_long(step, max_chars)]
     windows: list[list[str]] = []
     current: list[str] = []
@@ -141,7 +179,15 @@ def _pack(steps: list[str], *, max_chars: int) -> list[list[str]]:
 
 
 def _split_long(step: str, max_chars: int) -> list[str]:
-    """Split a step longer than `max_chars` into sentence groups that fit."""
+    """Split a step longer than `max_chars` into sentence groups that fit.
+
+    Args:
+        step: One step of the method.
+        max_chars: Soft size limit of a group.
+
+    Returns:
+        The step itself if it fits, else its sentence groups (an overlong sentence whole).
+    """
     if len(step) <= max_chars:
         return [step]
     groups: list[str] = []

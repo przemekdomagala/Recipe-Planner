@@ -22,13 +22,24 @@ from app.services.ingestion import ingest_recipes
 
 
 def _progress(done: int, total: int) -> None:
-    """Print a single-line progress counter."""
+    """Print a single-line progress counter.
+
+    Args:
+        done: Recipes processed so far.
+        total: Recipes to process.
+    """
     end = "\n" if done == total else ""
     print(f"\r  processed {done}/{total}", end=end, flush=True)
 
 
 async def _ingest_mealdb(letters: str, limit: int | None, force: bool) -> None:
-    """Fetch TheMealDB recipes and ingest them."""
+    """Fetch TheMealDB recipes and ingest them.
+
+    Args:
+        letters: First letters of the meal names to fetch.
+        limit: Import at most this many recipes; `None` for all.
+        force: Re-embed recipes whose text didn't change.
+    """
     await init_db()
     async with TheMealDBClient() as source:
         recipes = await source.fetch_all(letters)
@@ -43,7 +54,11 @@ async def _ingest_mealdb(letters: str, limit: int | None, force: bool) -> None:
 
 
 async def _reindex(force: bool) -> None:
-    """Re-embed recipes whose chunks are missing or stale."""
+    """Re-embed recipes whose chunks are missing or stale.
+
+    Args:
+        force: Re-embed every recipe.
+    """
     await init_db()
     async with OllamaClient.for_embeddings() as embedder, AsyncSessionLocal() as db:
         report = await reindex_recipes(db, embedder, force=force)
@@ -58,7 +73,14 @@ async def _llm_status() -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Parse arguments and run the chosen command; returns the process exit code."""
+    """Parse arguments and run the chosen command.
+
+    Args:
+        argv: Command-line arguments; `None` means `sys.argv[1:]`.
+
+    Returns:
+        The process exit code: 0 on success, 1 if the LLM or the recipe source failed.
+    """
     parser = argparse.ArgumentParser(
         prog="python -m app.cli", description="Recipe knowledge base tasks."
     )

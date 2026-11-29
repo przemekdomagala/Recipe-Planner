@@ -8,7 +8,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import crud
 from app.core.config import settings
 from app.core.exceptions import LLMError
-from app.models import Recipe, RecipeChunk
+from app.models.recipe import Recipe
+from app.models.recipe_chunk import RecipeChunk
 from app.services.chunking import RecipeDocument, chunk_recipe
 from app.services.llm import Embedder
 
@@ -21,16 +22,6 @@ class ReindexReport:
 
     indexed: int = 0
     unchanged: int = 0
-
-
-def is_up_to_date(recipe: Recipe, embedding_model: str) -> bool:
-    """Whether the stored chunks match the recipe's current text and embedding model.
-
-    `recipe` needs its ingredients and chunks loaded.
-    """
-    drafts = chunk_recipe(RecipeDocument.from_recipe(recipe), max_chars=settings.chunk_max_chars)
-    stored = [(chunk.kind, chunk.content, chunk.embedding_model) for chunk in recipe.chunks]
-    return stored == [(draft.kind, draft.content, embedding_model) for draft in drafts]
 
 
 async def index_recipe(
@@ -50,10 +41,12 @@ async def index_recipe(
     Raises:
         LLMError: If embedding fails; the existing chunks are left untouched.
     """
-    if not force and is_up_to_date(recipe, embedder.embedding_model):
+    drafts = chunk_recipe(RecipeDocument.from_recipe(recipe), max_chars=settings.chunk_max_chars)
+    stored = [(chunk.kind, chunk.content, chunk.embedding_model) for chunk in recipe.chunks]
+    wanted = [(draft.kind, draft.content, embedder.embedding_model) for draft in drafts]
+    if not force and stored == wanted:
         return False
 
-    drafts = chunk_recipe(RecipeDocument.from_recipe(recipe), max_chars=settings.chunk_max_chars)
     vectors = await embedder.embed_documents([draft.content for draft in drafts])
     recipe.chunks = [
         RecipeChunk(
@@ -75,6 +68,11 @@ async def try_index_recipe(db: AsyncSession, recipe_id: int, embedder: Embedder)
     Used right after a recipe is created through the API: the recipe is saved either way,
     and `python -m app.cli reindex` catches up on anything that couldn't be embedded.
 
+    Args:
+        db: Database session.
+        recipe_id: Recipe primary key.
+        embedder: Embedding model.
+
     Returns:
         `True` if the recipe was indexed.
     """
@@ -95,6 +93,17 @@ async def reindex_recipes(
     """Index every recipe whose chunks are missing or stale (or all, with `force`).
 
     Each recipe is committed separately, so an interrupted run keeps its progress.
+
+    Args:
+        db: Database session.
+        embedder: Embedding model.
+        force: Re-embed even recipes whose chunks are up to date.
+
+    Returns:
+        How many recipes were (re)indexed and how many were already up to date.
+
+    Raises:
+        LLMError: If embedding fails (recipes processed so far stay committed).
     """
     report = ReindexReport()
     for recipe_id in await crud.recipe.get_recipe_ids(db):

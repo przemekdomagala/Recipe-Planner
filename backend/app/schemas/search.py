@@ -1,39 +1,26 @@
 """Schemas for semantic recipe search (the retrieval step of the RAG pipeline)."""
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field
+
+from app.schemas.common import OptionalText, Text
 
 
 class RecipeSearchFilters(BaseModel):
     """Optional exact-match (case-insensitive) metadata filters applied before ranking."""
 
-    category: str | None = Field(default=None, max_length=64, examples=["Seafood"])
-    area: str | None = Field(default=None, max_length=64, examples=["Italian"])
-
-    @field_validator("category", "area")
-    @classmethod
-    def blank_to_none(cls, value: str | None) -> str | None:
-        """Treat blank filters as unset."""
-        return (value or "").strip() or None
+    category: OptionalText = Field(default=None, max_length=64, examples=["Seafood"])
+    area: OptionalText = Field(default=None, max_length=64, examples=["Italian"])
 
 
 class RecipeSearchRequest(BaseModel):
     """Natural-language recipe search request."""
 
-    query: str = Field(min_length=1, max_length=500, description="Natural-language search query")
+    query: Text = Field(max_length=500, description="Natural-language search query")
     limit: int = Field(default=5, ge=1, le=20)
     filters: RecipeSearchFilters = Field(default_factory=RecipeSearchFilters)
     min_score: float | None = Field(
         default=None, ge=-1, le=1, description="Drop hits whose cosine similarity is lower"
     )
-
-    @field_validator("query")
-    @classmethod
-    def strip_query(cls, value: str) -> str:
-        """Strip whitespace and reject blank queries."""
-        stripped = value.strip()
-        if not stripped:
-            raise ValueError("must not be blank")
-        return stripped
 
 
 class MatchedChunk(BaseModel):

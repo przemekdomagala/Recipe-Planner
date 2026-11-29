@@ -7,8 +7,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import DuplicateIngredientError
-from app.models import Ingredient
-from app.schemas import IngredientCreate, normalize_ingredient_name
+from app.models.ingredient import Ingredient
+from app.schemas.common import normalize_ingredient_name
+from app.schemas.ingredient import IngredientCreate
 
 
 async def get_ingredients(
@@ -20,6 +21,9 @@ async def get_ingredients(
         db: Database session.
         skip: Number of rows to skip.
         limit: Maximum number of rows to return.
+
+    Returns:
+        One page of ingredients.
     """
     result = await db.scalars(
         select(Ingredient).order_by(Ingredient.name).offset(skip).limit(limit)

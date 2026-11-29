@@ -9,14 +9,27 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import crud
 from app.core.config import settings
 from app.crud.chunk import ScoredChunk
-from app.schemas import MatchedChunk, RecipeSearchHit, RecipeSearchRequest, RecipeSearchResponse
+from app.schemas.search import (
+    MatchedChunk,
+    RecipeSearchHit,
+    RecipeSearchRequest,
+    RecipeSearchResponse,
+)
 from app.services.llm import Embedder
 
 
 async def search_recipes(
     db: AsyncSession, request: RecipeSearchRequest, embedder: Embedder
 ) -> RecipeSearchResponse:
-    """Return the recipes most relevant to `request.query`, best first.
+    """Find the recipes most relevant to `request.query`.
+
+    Args:
+        db: Database session.
+        request: The query, result limit, filters and minimum score.
+        embedder: Embedding model for the query.
+
+    Returns:
+        The matching recipes, best first.
 
     Raises:
         LLMError: If the query can't be embedded.
@@ -37,7 +50,11 @@ async def search_recipes(
 def group_by_recipe(scored: list[ScoredChunk]) -> list[RecipeSearchHit]:
     """Merge chunk hits into one hit per recipe, ordered by the best chunk's score.
 
-    `scored` must be sorted best first, as returned by `crud.chunk.nearest_chunks`.
+    Args:
+        scored: Chunk hits sorted best first, as returned by `crud.chunk.nearest_chunks`.
+
+    Returns:
+        One hit per recipe, with all its matching chunks.
     """
     hits: dict[int, RecipeSearchHit] = {}
     for item in scored:

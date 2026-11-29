@@ -1,7 +1,5 @@
 """Application settings loaded from environment variables or a `.env` file."""
 
-from functools import lru_cache
-
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -82,25 +80,43 @@ class Settings(BaseSettings):
     @field_validator("ollama_api_key", "embedding_base_url", "embedding_api_key", mode="before")
     @classmethod
     def blank_to_none(cls, value: object) -> object:
-        """Treat empty values (e.g. `OLLAMA_API_KEY=` passed through by Compose) as unset."""
+        """Treat empty values (e.g. `OLLAMA_API_KEY=` passed through by Compose) as unset.
+
+        Args:
+            value: The raw setting value.
+
+        Returns:
+            `None` for a blank string, otherwise the value unchanged.
+        """
         return None if isinstance(value, str) and not value.strip() else value
 
     @property
     def cors_origin_list(self) -> list[str]:
-        """`cors_origins` split into a list, ignoring blank entries."""
+        """Split `cors_origins` into a list, ignoring blank entries.
+
+        Returns:
+            The allowed CORS origins.
+        """
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
 
     @property
     def embedding_server_url(self) -> str:
-        """Ollama server used for embeddings (falls back to `ollama_base_url`)."""
+        """Return the Ollama server used for embeddings.
+
+        Returns:
+            `embedding_base_url`, falling back to `ollama_base_url`.
+        """
         return self.embedding_base_url or self.ollama_base_url
 
     @property
     def embedding_server_key(self) -> SecretStr | None:
-        """API key for the embedding server.
+        """Return the API key for the embedding server.
 
         Falls back to `ollama_api_key`, but only when embeddings use the same server, so a
         cloud key is never sent to some other host.
+
+        Returns:
+            The key, or `None` if the embedding server needs none.
         """
         if self.embedding_api_key is not None:
             return self.embedding_api_key
@@ -108,10 +124,4 @@ class Settings(BaseSettings):
         return self.ollama_api_key if same_server else None
 
 
-@lru_cache
-def get_settings() -> Settings:
-    """Return the process-wide, cached `Settings` instance."""
-    return Settings()
-
-
-settings = get_settings()
+settings = Settings()

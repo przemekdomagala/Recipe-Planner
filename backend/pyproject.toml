@@ -22,6 +22,8 @@ dev = [
     "aiosqlite>=0.20",
     "ruff>=0.6",
     "mypy>=1.11",
+    "pytest-cov>=7.1.0",
+    "pydoclint>=0.12.0",
 ]
 
 [tool.uv]
@@ -79,3 +81,32 @@ cache_dir = ".artifacts/mypy_cache"
 [[tool.mypy.overrides]]
 module = ["pgvector.*"]
 ignore_missing_imports = true
+
+[tool.coverage.run]
+source = ["app"]
+branch = true
+# SQLAlchemy's async layer runs ORM code in greenlets; without this, lines after an
+# `await` are reported as missed.
+concurrency = ["greenlet", "thread"]
+data_file = ".artifacts/coverage"
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+# The SQLite run can't reach the PostgreSQL-only paths (pgvector query, codec, init_db).
+fail_under = 95
+
+# Every docstring documents its arguments, return value and raised exceptions (Google
+# style). Types come from the annotations, so they aren't repeated in the docstrings.
+[tool.pydoclint]
+style = "google"
+arg-type-hints-in-docstring = false
+arg-type-hints-in-signature = true
+check-return-types = false
+check-yield-types = false
+skip-checking-short-docstrings = false
+check-class-attributes = false
+allow-init-docstring = true
+# Raises sections also list exceptions propagated from callees (e.g. `LLMError` -> 503),
+# which pydoclint would flag as not raised here.
+skip-checking-raises = true

@@ -13,9 +13,16 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.pool import ConnectionPoolEntry
 
-import app.models  # noqa: F401  (registers the models on Base.metadata for create_all)
 from app.core.config import settings
 from app.db.base import Base
+from app.models import (  # noqa: F401  (registers every table on Base.metadata)
+    ingredient,
+    meal_plan,
+    recipe,
+    recipe_chunk,
+    recipe_ingredient,
+    tracking,
+)
 
 engine: AsyncEngine = create_async_engine(settings.database_url, echo=settings.sql_echo)
 
@@ -26,7 +33,12 @@ AsyncSessionLocal = async_sessionmaker(engine, expire_on_commit=False)
 def _register_vector_codec(
     dbapi_connection: AdaptedConnection, _connection_record: ConnectionPoolEntry
 ) -> None:
-    """Teach asyncpg how to encode/decode pgvector values on every new connection."""
+    """Teach asyncpg how to encode/decode pgvector values on every new connection.
+
+    Args:
+        dbapi_connection: The freshly opened asyncpg connection.
+        _connection_record: SQLAlchemy's pool record of the connection (unused).
+    """
     # ValueError means the `vector` extension doesn't exist yet (first start-up). `init_db`
     # creates it and then disposes the pool so that fresh connections register the codec.
     with contextlib.suppress(ValueError):
@@ -47,6 +59,10 @@ async def init_db() -> None:
 
 
 async def get_db() -> AsyncIterator[AsyncSession]:
-    """FastAPI dependency yielding a database session scoped to a single request."""
+    """Provide a database session scoped to a single request (a FastAPI dependency).
+
+    Yields:
+        A session that is closed when the request is done.
+    """
     async with AsyncSessionLocal() as session:
         yield session

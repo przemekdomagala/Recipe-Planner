@@ -24,15 +24,33 @@ class Embedder(Protocol):
 
     @property
     def embedding_model(self) -> str:
-        """Identifier of the embedding model, stored next to every vector it produced."""
+        """Return the identifier of the embedding model.
+
+        Returns:
+            The model name, stored next to every vector it produced.
+        """
         ...
 
     async def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
-        """Embed texts that will be stored and searched (one vector per text, same order)."""
+        """Embed texts that will be stored and searched.
+
+        Args:
+            texts: The documents.
+
+        Returns:
+            One vector per text, in the same order.
+        """
         ...
 
     async def embed_query(self, text: str) -> list[float]:
-        """Embed a search query."""
+        """Embed a search query.
+
+        Args:
+            text: The query.
+
+        Returns:
+            Its vector.
+        """
         ...
 
 
@@ -41,7 +59,11 @@ class ChatModel(Protocol):
 
     @property
     def chat_model(self) -> str:
-        """Identifier of the chat model."""
+        """Return the identifier of the chat model.
+
+        Returns:
+            The model name, reported in responses.
+        """
         ...
 
     async def chat(
@@ -58,5 +80,8 @@ class ChatModel(Protocol):
             json_schema: Constrain the reply to JSON matching this schema (structured output).
                 The caller still validates the reply: small models may not comply.
             max_tokens: Override the model's default cap on generated tokens.
+
+        Returns:
+            The reply text.
         """
         ...

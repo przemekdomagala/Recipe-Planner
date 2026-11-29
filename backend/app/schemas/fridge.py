@@ -1,62 +1,18 @@
 """Schemas for "What's in the Fridge" suggestions (RAG + LLM, constraint-checked)."""
 
-from enum import StrEnum
-
 from pydantic import BaseModel, Field, field_validator
 
-from app.schemas.ingredient import normalize_ingredient_name
+from app.schemas.common import IngredientNames, OptionalText, Restrictions
 from app.schemas.search import RecipeSearchFilters
 
 
-class Allergen(StrEnum):
-    """The 14 major allergens of EU Regulation 1169/2011 (milk is called `dairy`)."""
-
-    GLUTEN = "gluten"
-    CRUSTACEANS = "crustaceans"
-    EGGS = "eggs"
-    FISH = "fish"
-    PEANUTS = "peanuts"
-    SOY = "soy"
-    DAIRY = "dairy"
-    TREE_NUTS = "tree_nuts"
-    CELERY = "celery"
-    MUSTARD = "mustard"
-    SESAME = "sesame"
-    SULPHITES = "sulphites"
-    LUPIN = "lupin"
-    MOLLUSCS = "molluscs"
-
-
-class Diet(StrEnum):
-    """Dietary patterns that rule out whole food groups."""
-
-    VEGETARIAN = "vegetarian"
-    VEGAN = "vegan"
-    PESCATARIAN = "pescatarian"
-
-
-def clean_ingredient_names(values: list[str]) -> list[str]:
-    """Normalize ingredient names, dropping blanks and duplicates (first one wins)."""
-    return list(dict.fromkeys(name for name in map(normalize_ingredient_name, values) if name))
-
-
-class FridgeRequest(BaseModel):
+class FridgeRequest(Restrictions):
     """What the user has at hand, plus the restrictions every suggestion must respect."""
 
-    ingredients: list[str] = Field(
+    ingredients: IngredientNames = Field(
         min_length=1, max_length=40, examples=[["chicken", "rice", "garlic", "spinach"]]
     )
-    allergens: list[Allergen] = Field(
-        default_factory=list, description="Allergens no suggestion may contain"
-    )
-    diet: Diet | None = None
-    avoid: list[str] = Field(
-        default_factory=list,
-        max_length=20,
-        description="Other ingredients to keep out (dislikes, intolerances)",
-        examples=[["mushroom"]],
-    )
-    note: str | None = Field(
+    note: OptionalText = Field(
         default=None, max_length=300, description="Free-text wish, e.g. 'quick weeknight dinner'"
     )
     max_suggestions: int = Field(default=3, ge=1, le=5)
@@ -67,30 +23,21 @@ class FridgeRequest(BaseModel):
 
     @field_validator("ingredients")
     @classmethod
-    def clean_ingredients(cls, value: list[str]) -> list[str]:
-        """Normalize names and require at least one non-blank ingredient."""
-        cleaned = clean_ingredient_names(value)
-        if not cleaned:
+    def require_ingredient(cls, value: list[str]) -> list[str]:
+        """Require at least one ingredient that isn't blank.
+
+        Args:
+            value: The normalized fridge contents.
+
+        Returns:
+            The contents, unchanged.
+
+        Raises:
+            ValueError: If every listed ingredient was blank.
+        """
+        if not value:
             raise ValueError("list at least one ingredient")
-        return cleaned
-
-    @field_validator("avoid")
-    @classmethod
-    def clean_avoid(cls, value: list[str]) -> list[str]:
-        """Normalize names, dropping blanks and duplicates."""
-        return clean_ingredient_names(value)
-
-    @field_validator("allergens")
-    @classmethod
-    def unique_allergens(cls, value: list[Allergen]) -> list[Allergen]:
-        """Drop duplicate allergens, keeping the original order."""
-        return list(dict.fromkeys(value))
-
-    @field_validator("note")
-    @classmethod
-    def blank_note_to_none(cls, value: str | None) -> str | None:
-        """Strip the note and treat a blank one as missing."""
-        return (value or "").strip() or None
+        return value
 
 
 class Adaptation(BaseModel):

@@ -1,6 +1,6 @@
 """Tests for semantic recipe search (`POST /api/recipes/search`)."""
 
-from app.schemas import ExternalRecipe
+from app.schemas.ingest import ExternalRecipe
 from app.services.ingestion import ingest_recipes
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,7 +15,12 @@ RECIPES = [
 
 
 async def seed(db: AsyncSession, embedder: FakeEmbedder) -> None:
-    """Ingest a few small recipes."""
+    """Ingest a few small recipes.
+
+    Args:
+        db: Database session.
+        embedder: Embedding model.
+    """
     recipes = [
         ExternalRecipe(
             source="test",
@@ -33,7 +38,13 @@ async def seed(db: AsyncSession, embedder: FakeEmbedder) -> None:
 async def test_search_ranks_relevant_recipe_first(
     client: AsyncClient, db_session: AsyncSession, embedder: FakeEmbedder
 ) -> None:
-    """The recipe sharing the query's words ranks first, with its matching chunks."""
+    """The recipe sharing the query's words ranks first, with its matching chunks.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+        db_session: Session on the test database.
+        embedder: The fake embedder the app uses.
+    """
     await seed(db_session, embedder)
 
     response = await client.post(
@@ -55,7 +66,13 @@ async def test_search_ranks_relevant_recipe_first(
 async def test_search_filters_and_min_score(
     client: AsyncClient, db_session: AsyncSession, embedder: FakeEmbedder
 ) -> None:
-    """Metadata filters are case-insensitive; `min_score` drops weak hits."""
+    """Metadata filters are case-insensitive; `min_score` drops weak hits.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+        db_session: Session on the test database.
+        embedder: The fake embedder the app uses.
+    """
     await seed(db_session, embedder)
 
     italian = await client.post(
@@ -73,7 +90,11 @@ async def test_search_filters_and_min_score(
 
 
 async def test_search_on_empty_knowledge_base(client: AsyncClient) -> None:
-    """With nothing indexed, search returns no results rather than failing."""
+    """With nothing indexed, search returns no results rather than failing.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+    """
     response = await client.post("/api/recipes/search", json={"query": "anything"})
 
     assert response.status_code == 200
@@ -81,7 +102,11 @@ async def test_search_on_empty_knowledge_base(client: AsyncClient) -> None:
 
 
 async def test_search_rejects_blank_query(client: AsyncClient) -> None:
-    """An empty or whitespace-only query fails validation."""
+    """An empty or whitespace-only query fails validation.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+    """
     for query in ("", "   "):
         response = await client.post("/api/recipes/search", json={"query": query})
         assert response.status_code == 422

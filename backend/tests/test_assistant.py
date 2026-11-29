@@ -8,7 +8,13 @@ from tests.fakes import FakeChatModel
 
 
 async def _create_recipe(client: AsyncClient, title: str, instructions: str) -> None:
-    """Create (and thereby index) a recipe with a single ingredient."""
+    """Create (and thereby index) a recipe with a single ingredient.
+
+    Args:
+        client: HTTP client wired to the app.
+        title: Recipe title; the ingredient is called "<title> base".
+        instructions: Recipe method.
+    """
     ingredient = await client.post("/api/ingredients", json={"name": f"{title} base"})
     response = await client.post(
         "/api/recipes",
@@ -27,7 +33,12 @@ async def _create_recipe(client: AsyncClient, title: str, instructions: str) -> 
 async def test_ask_grounds_the_llm_in_retrieved_recipes(
     client: AsyncClient, chat_model: FakeChatModel
 ) -> None:
-    """The prompt carries the retrieved recipes; the response returns answer and sources."""
+    """The prompt carries the retrieved recipes; the response returns answer and sources.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+        chat_model: The fake chat model the app uses.
+    """
     await _create_recipe(client, "Teriyaki Chicken", "Glaze chicken with teriyaki sauce.")
     await _create_recipe(client, "Miso Soup", "Whisk miso into dashi.")
 
@@ -52,7 +63,12 @@ async def test_ask_grounds_the_llm_in_retrieved_recipes(
 async def test_ask_without_matches_skips_the_llm(
     client: AsyncClient, chat_model: FakeChatModel
 ) -> None:
-    """An empty knowledge base yields a fixed answer and no LLM call."""
+    """An empty knowledge base yields a fixed answer and no LLM call.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+        chat_model: The fake chat model the app uses.
+    """
     response = await client.post("/api/assistant/ask", json={"question": "Anything vegan?"})
 
     assert response.status_code == 200
@@ -68,7 +84,12 @@ async def test_ask_without_matches_skips_the_llm(
 async def test_ask_reports_missing_model_as_503(
     client: AsyncClient, chat_model: FakeChatModel
 ) -> None:
-    """LLM errors are mapped to HTTP 503 with an actionable message."""
+    """LLM errors are mapped to HTTP 503 with an actionable message.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+        chat_model: The fake chat model the app uses.
+    """
     await _create_recipe(client, "Ramen", "Boil noodles.")
     chat_model.error = LLMModelNotFoundError("gemma4:31b")
 

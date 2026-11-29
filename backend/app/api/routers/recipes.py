@@ -8,21 +8,35 @@ from fastapi import APIRouter, HTTPException, Query, status
 from app import crud
 from app.api.deps import DbSession, EmbedderDep
 from app.core.exceptions import IngredientsNotFoundError
-from app.models import Recipe
-from app.schemas import (
-    RecipeCreate,
-    RecipeNutritionRead,
-    RecipeRead,
-    RecipeSearchRequest,
-    RecipeSearchResponse,
-)
+from app.models.recipe import Recipe
+from app.schemas.nutrition import RecipeNutritionRead
+from app.schemas.recipe import RecipeCreate, RecipeRead
+from app.schemas.search import RecipeSearchRequest, RecipeSearchResponse
 from app.services.indexing import try_index_recipe
-from app.services.meal_plan import nutrients_out
 from app.services.nutrition import estimate_recipe
 from app.services.prep_time import estimate_prep_time
 from app.services.recipe_search import search_recipes
 
 router = APIRouter(prefix="/recipes", tags=["recipes"])
+
+
+async def _get_recipe(db: DbSession, recipe_id: int) -> Recipe:
+    """Load a recipe or fail with 404.
+
+    Args:
+        db: Database session.
+        recipe_id: Recipe primary key.
+
+    Returns:
+        The recipe with its ingredients.
+
+    Raises:
+        HTTPException: 404 if the recipe does not exist.
+    """
+    recipe = await crud.recipe.get_recipe(db, recipe_id)
+    if recipe is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Recipe not found")
+    return recipe
 
 
 @router.post("", response_model=RecipeRead, status_code=status.HTTP_201_CREATED)
@@ -31,6 +45,14 @@ async def create_recipe(payload: RecipeCreate, db: DbSession, embedder: Embedder
 
     Indexing is best effort: if the embedding model is unavailable the recipe is still
     created, and `python -m app.cli reindex` indexes it later.
+
+    Args:
+        payload: The recipe and its ingredient lines.
+        db: Database session.
+        embedder: Embedding model used to index the recipe.
+
+    Returns:
+        The created recipe with its ingredients.
 
     Raises:
         HTTPException: 422 if any referenced ingredient id does not exist.
@@ -52,7 +74,16 @@ async def list_recipes(
     skip: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
 ) -> Sequence[Recipe]:
-    """List recipes ordered by id, paginated with `skip` / `limit`."""
+    """List recipes ordered by id.
+
+    Args:
+        db: Database session.
+        skip: Number of recipes to skip.
+        limit: Maximum number of recipes to return.
+
+    Returns:
+        One page of recipes with their ingredients.
+    """
     return await crud.recipe.get_recipes(db, skip=skip, limit=limit)
 
 
@@ -62,7 +93,16 @@ async def search(
 ) -> RecipeSearchResponse:
     """Semantic search: the recipes whose chunks are most similar to the query.
 
-    Returns 503 if the embedding model is unavailable.
+    Args:
+        payload: The query, result limit and filters.
+        db: Database session.
+        embedder: Embedding model for the query.
+
+    Returns:
+        The matching recipes, best first.
+
+    Raises:
+        LLMError: Mapped to 503 if the embedding model is unavailable.
     """
     return await search_recipes(db, payload, embedder)
 
@@ -71,33 +111,42 @@ async def search(
 async def get_recipe(recipe_id: int, db: DbSession) -> Recipe:
     """Return a single recipe.
 
+    Args:
+        recipe_id: Recipe primary key.
+        db: Database session.
+
+    Returns:
+        The recipe with its ingredients.
+
     Raises:
         HTTPException: 404 if the recipe does not exist.
     """
-    recipe = await crud.recipe.get_recipe(db, recipe_id)
-    if recipe is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Recipe not found")
-    return recipe
+    return await _get_recipe(db, recipe_id)
 
 
 @router.get("/{recipe_id}/nutrition", response_model=RecipeNutritionRead)
 async def get_recipe_nutrition(recipe_id: int, db: DbSession) -> RecipeNutritionRead:
-    """Estimated nutrition (total and per serving) and preparation time of a recipe.
+    """Estimate a recipe's nutrition (total and per serving) and preparation time.
+
+    Args:
+        recipe_id: Recipe primary key.
+        db: Database session.
+
+    Returns:
+        The estimates and how much of the recipe the nutrition lexicon recognized.
 
     Raises:
         HTTPException: 404 if the recipe does not exist.
     """
-    recipe = await crud.recipe.get_recipe(db, recipe_id)
-    if recipe is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Recipe not found")
+    recipe = await _get_recipe(db, recipe_id)
     nutrition = estimate_recipe(recipe)
     prep = estimate_prep_time(recipe)
     return RecipeNutritionRead(
         recipe_id=recipe.id,
         title=recipe.title,
         servings=nutrition.servings,
-        per_serving=nutrients_out(nutrition.per_serving),
-        total=nutrients_out(nutrition.total),
+        per_serving=nutrition.per_serving.rounded(),
+        total=nutrition.total.rounded(),
         coverage=nutrition.coverage,
         unmatched_ingredients=list(nutrition.unmatched),
         prep_minutes=prep.total_minutes,

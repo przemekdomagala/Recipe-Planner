@@ -13,11 +13,11 @@ suggestions, not a substitute for reading labels.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Final, Protocol
+from typing import Final
 
-from app.schemas.fridge import Allergen, Diet
+from app.schemas.common import Allergen, Diet, Restrictions
 from app.services.ingredient_text import Tokens, contains_phrase, tokenize
 
 
@@ -31,16 +31,39 @@ class _FoodGroup:
 
     @classmethod
     def of(cls, label: str, triggers: str, exemptions: str = "") -> _FoodGroup:
-        """Build a group from comma-separated phrase lists."""
+        """Build a group from comma-separated phrase lists.
+
+        Args:
+            label: Name used in reasons, e.g. `dairy`.
+            triggers: Phrases that put an ingredient in the group.
+            exemptions: Phrases that clear an ingredient for the group.
+
+        Returns:
+            The group with tokenized phrases.
+        """
 
         def phrases(text: str) -> tuple[Tokens, ...]:
-            """Tokenize each non-blank comma-separated phrase."""
+            """Tokenize each non-blank comma-separated phrase.
+
+            Args:
+                text: Comma-separated phrases.
+
+            Returns:
+                The phrases as tokens.
+            """
             return tuple(tokens for part in text.split(",") if (tokens := tokenize(part)))
 
         return cls(label, phrases(triggers), phrases(exemptions))
 
     def matches(self, tokens: Tokens) -> bool:
-        """Whether an ingredient (as tokens) belongs to this group."""
+        """Check whether an ingredient belongs to this group.
+
+        Args:
+            tokens: The tokenized ingredient name.
+
+        Returns:
+            `True` if a trigger matches and no exemption does.
+        """
         if any(contains_phrase(tokens, phrase) for phrase in self.exemptions):
             return False
         return any(contains_phrase(tokens, phrase) for phrase in self.triggers)
@@ -144,25 +167,6 @@ _DIET_EXCLUDES: Final[dict[Diet, tuple[_FoodGroup, ...]]] = {
 }
 
 
-class Restrictions(Protocol):
-    """Any request stating restrictions (fridge suggestions, meal plans)."""
-
-    @property
-    def allergens(self) -> Sequence[Allergen]:
-        """Allergens to keep out."""
-        ...
-
-    @property
-    def diet(self) -> Diet | None:
-        """Diet to respect."""
-        ...
-
-    @property
-    def avoid(self) -> Sequence[str]:
-        """Other ingredients to keep out."""
-        ...
-
-
 @dataclass(frozen=True, slots=True)
 class Violation:
     """An ingredient that breaks a restriction, and why."""
@@ -171,7 +175,11 @@ class Violation:
     reason: str
 
     def __str__(self) -> str:
-        """Human-readable form, e.g. `butter: contains dairy`."""
+        """Format the violation for people.
+
+        Returns:
+            E.g. `butter: contains dairy`.
+        """
         return f"{self.ingredient}: {self.reason}"
 
 
@@ -191,16 +199,31 @@ class DietaryConstraints:
 
     @classmethod
     def from_request(cls, request: Restrictions) -> DietaryConstraints:
-        """The restrictions stated in a request."""
+        """Collect the restrictions stated in a request.
+
+        Args:
+            request: A fridge or meal plan request.
+
+        Returns:
+            The constraints to enforce.
+        """
         return cls(frozenset(request.allergens), request.diet, tuple(request.avoid))
 
     @property
     def is_empty(self) -> bool:
-        """Whether there is nothing to enforce."""
+        """Check whether there is nothing to enforce.
+
+        Returns:
+            `True` without allergens, diet and avoided ingredients.
+        """
         return not (self.allergens or self.diet or self._avoid_tokens)
 
     def describe(self) -> str:
-        """One-line summary for the LLM prompt, e.g. `vegan; allergic to: gluten`."""
+        """Summarize the restrictions in one line for the LLM prompt.
+
+        Returns:
+            E.g. `vegan; allergic to: gluten`, or `none`.
+        """
         parts = []
         if self.diet:
             parts.append(self.diet.value)
@@ -212,7 +235,14 @@ class DietaryConstraints:
         return "; ".join(parts) or "none"
 
     def reasons(self, ingredient: str) -> list[str]:
-        """Why `ingredient` is not allowed; empty if it is."""
+        """Explain why an ingredient is not allowed.
+
+        Args:
+            ingredient: An ingredient name.
+
+        Returns:
+            Every broken rule once, e.g. `contains dairy`; empty if the ingredient is allowed.
+        """
         tokens = tokenize(ingredient)
         found = [
             f"contains {_ALLERGENS[allergen].label}"
@@ -233,7 +263,14 @@ class DietaryConstraints:
         return list(dict.fromkeys(found))
 
     def violations(self, ingredients: Iterable[str]) -> list[Violation]:
-        """Every (ingredient, reason) pair that breaks the restrictions, in input order."""
+        """Find every ingredient that breaks the restrictions.
+
+        Args:
+            ingredients: Ingredient names to check.
+
+        Returns:
+            One violation per (ingredient, reason) pair, in input order.
+        """
         if self.is_empty:
             return []
         return [

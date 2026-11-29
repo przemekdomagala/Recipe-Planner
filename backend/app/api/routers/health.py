@@ -12,7 +12,11 @@ router = APIRouter(tags=["health"])
 
 @router.get("/health")
 async def health() -> dict[str, str]:
-    """Report that the API process is up."""
+    """Report that the API process is up.
+
+    Returns:
+        `{"status": "ok"}`.
+    """
     return {"status": "ok"}
 
 
@@ -21,5 +25,13 @@ async def llm_health(
     chat: Annotated[OllamaClient, Depends(get_chat_client)],
     embeddings: Annotated[OllamaClient, Depends(get_embedding_client)],
 ) -> dict[str, OllamaStatus]:
-    """Report whether the chat and embedding servers are reachable and have the models."""
+    """Report whether the chat and embedding servers are reachable and have the models.
+
+    Args:
+        chat: Client of the chat server.
+        embeddings: Client of the embedding server.
+
+    Returns:
+        The status of each server, keyed `chat` and `embeddings`.
+    """
     return {"chat": await chat.status(), "embeddings": await embeddings.status()}

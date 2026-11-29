@@ -11,7 +11,16 @@ from app.core.exceptions import RecipeSourceError
 def make_meal(
     meal_id: str = "52772", title: str = "Teriyaki Chicken", **extra: Any
 ) -> dict[str, Any]:
-    """Build a TheMealDB `meal` payload with sensible defaults."""
+    """Build a TheMealDB `meal` payload with sensible defaults.
+
+    Args:
+        meal_id: TheMealDB id.
+        title: Meal name.
+        **extra: Fields to add or change.
+
+    Returns:
+        The payload.
+    """
     meal: dict[str, Any] = {
         "idMeal": meal_id,
         "strMeal": title,
@@ -53,7 +62,12 @@ def make_meal(
     ],
 )
 def test_parse_measure(measure: str | None, expected: tuple[float | None, str | None]) -> None:
-    """Free-text measures are split into a quantity and a (capped) unit."""
+    """Free-text measures are split into a quantity and a (capped) unit.
+
+    Args:
+        measure: Raw measure text.
+        expected: Expected `(quantity, unit)`.
+    """
     assert parse_measure(measure) == expected
 
 
@@ -85,7 +99,14 @@ async def test_fetch_all_deduplicates_and_sorts() -> None:
     """Results of the per-letter searches are merged by id; empty letters are fine."""
 
     def handler(request: httpx.Request) -> httpx.Response:
-        """Serve two letters, one meal appearing under both."""
+        """Serve two letters, one meal appearing under both.
+
+        Args:
+            request: The request the client sent.
+
+        Returns:
+            The fake server's response.
+        """
         letter = request.url.params["f"]
         meals = {
             "a": [make_meal("2", "Apple Pie"), make_meal("1", "Arrabiata")],

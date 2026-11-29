@@ -1,14 +1,14 @@
 """Tests for AI meal plans (`/api/meal-plans`) and the planner's optimizer."""
 
 import json
-import re
 from collections.abc import Callable, Sequence
 from typing import Any
 
 import pytest
 from app.core.exceptions import LLMUnavailableError
-from app.models import Recipe
-from app.schemas import ExternalIngredient, ExternalRecipe, MealSlot, NutritionGoals
+from app.models.recipe import Recipe
+from app.schemas.ingest import ExternalIngredient, ExternalRecipe
+from app.schemas.nutrition import MealSlot, Nutrients, NutritionGoals
 from app.services.ingestion import ingest_recipes
 from app.services.llm import ChatMessage
 from app.services.meal_plan import (
@@ -18,12 +18,11 @@ from app.services.meal_plan import (
     portion_factor,
     slot_fit,
 )
-from app.services.nutrition import Nutrients
 from app.services.prep_time import PrepTime
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from tests.fakes import FakeChatModel, FakeEmbedder
+from tests.fakes import FakeChatModel, FakeEmbedder, prompt_numbers
 
 URL = "/api/meal-plans"
 NO_GOALS: dict[str, None] = {"kcal": None, "protein_g": None, "carbs_g": None, "fat_g": None}
@@ -85,7 +84,12 @@ Reply = Callable[[Sequence[ChatMessage]], str]
 
 @pytest.fixture(autouse=True)
 async def knowledge_base(db_session: AsyncSession, embedder: FakeEmbedder) -> None:
-    """Ingest a small knowledge base for every test in this module."""
+    """Ingest a small knowledge base for every test in this module.
+
+    Args:
+        db_session: Session on the test database.
+        embedder: The fake embedder the app uses.
+    """
     await ingest_recipes(
         db_session,
         [
@@ -106,18 +110,27 @@ async def knowledge_base(db_session: AsyncSession, embedder: FakeEmbedder) -> No
     )
 
 
-def numbers(messages: Sequence[ChatMessage]) -> dict[str, int]:
-    """Map candidate titles to their numbers in the prompt."""
-    found = re.findall(r"^\[(\d+)\] (.+?)(?: \(.*\))?$", messages[-1].content, re.MULTILINE)
-    return {title: int(number) for number, title in found}
-
-
 def draft(*meals: tuple[int, str, str], summary: str = "A balanced week.") -> Reply:
-    """A model reply planning (day, slot, title) meals."""
+    """Build a model reply planning `(day, slot, title)` meals.
+
+    Args:
+        *meals: The planned meals.
+        summary: The plan's summary.
+
+    Returns:
+        A reply function for `FakeChatModel`.
+    """
 
     def reply(messages: Sequence[ChatMessage]) -> str:
-        """Resolve titles to prompt numbers and answer with JSON."""
-        by_title = numbers(messages)
+        """Resolve titles to prompt numbers and answer with JSON.
+
+        Args:
+            messages: The prompt.
+
+        Returns:
+            The JSON reply.
+        """
+        by_title = prompt_numbers(messages)
         planned = [
             {"day": day, "slot": slot, "recipe": by_title[title]} for day, slot, title in meals
         ]
@@ -127,7 +140,15 @@ def draft(*meals: tuple[int, str, str], summary: str = "A balanced week.") -> Re
 
 
 async def plan(client: AsyncClient, **payload: Any) -> dict[str, Any]:
-    """POST a plan request and return the JSON body, asserting success."""
+    """POST a plan request and return the JSON body, asserting success.
+
+    Args:
+        client: HTTP client wired to the app.
+        **payload: Request fields besides the start date.
+
+    Returns:
+        The response body.
+    """
     response = await client.post(URL, json={"start_date": "2026-11-30", **payload})
     assert response.status_code == 201, response.text
     body: dict[str, Any] = response.json()
@@ -135,12 +156,24 @@ async def plan(client: AsyncClient, **payload: Any) -> dict[str, Any]:
 
 
 def meals(body: dict[str, Any]) -> dict[tuple[int, str], str]:
-    """`{(day, slot): title}` of a plan."""
+    """Index a plan's meals by cell.
+
+    Args:
+        body: A plan as returned by the API.
+
+    Returns:
+        `{(day, slot): title}`.
+    """
     return {(day["day"], m["slot"]): m["title"] for day in body["plan"] for m in day["meals"]}
 
 
 async def test_llm_draft_is_kept_and_saved(client: AsyncClient, chat_model: FakeChatModel) -> None:
-    """A valid draft becomes the plan; it's saved and can be read back unchanged."""
+    """A valid draft becomes the plan; it's saved and can be read back unchanged.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+        chat_model: The fake chat model the app uses.
+    """
     chat_model.reply = draft((1, "breakfast", "Spinach Omelette"))
 
     body = await plan(client, days=1, slots=["breakfast"], goals=NO_GOALS)
@@ -168,7 +201,12 @@ async def test_llm_draft_is_kept_and_saved(client: AsyncClient, chat_model: Fake
 
 
 async def test_prompt_and_schema(client: AsyncClient, chat_model: FakeChatModel) -> None:
-    """The prompt states the requirements; the schema only allows valid days, slots, recipes."""
+    """The prompt states the requirements; the schema only allows valid days, slots, recipes.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+        chat_model: The fake chat model the app uses.
+    """
     chat_model.reply = draft()
 
     await plan(
@@ -203,7 +241,12 @@ async def test_prompt_and_schema(client: AsyncClient, chat_model: FakeChatModel)
 async def test_restrictions_and_time_limit_are_hard_constraints(
     client: AsyncClient, chat_model: FakeChatModel
 ) -> None:
-    """Conflicting or slow recipes never reach the prompt or the plan, and are reported."""
+    """Conflicting or slow recipes never reach the prompt or the plan, and are reported.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+        chat_model: The fake chat model the app uses.
+    """
     chat_model.reply = "not json"
 
     body = await plan(client, days=7, allergens=["dairy"], diet="pescatarian", max_prep_minutes=60)
@@ -218,7 +261,7 @@ async def test_restrictions_and_time_limit_are_hard_constraints(
         "takes about 195 min (limit 60)",
     ]
     assert excluded["Spinach Omelette"] == ["butter: contains dairy"]
-    prompt = numbers(chat_model.received[0])
+    prompt = prompt_numbers(chat_model.received[0])
     assert set(prompt) == {"Salmon Traybake", "Lentil Soup"}
     assert body["restrictions"] == "pescatarian; allergic to: dairy"
 
@@ -226,7 +269,12 @@ async def test_restrictions_and_time_limit_are_hard_constraints(
 async def test_invalid_picks_are_dropped_and_explained(
     client: AsyncClient, chat_model: FakeChatModel
 ) -> None:
-    """A recipe twice on one day or beyond the repeat limit is dropped and the slot refilled."""
+    """A recipe twice on one day or beyond the repeat limit is dropped and the slot refilled.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+        chat_model: The fake chat model the app uses.
+    """
     chat_model.reply = draft(
         (1, "lunch", "Lentil Soup"),
         (1, "dinner", "Lentil Soup"),
@@ -251,7 +299,12 @@ async def test_invalid_picks_are_dropped_and_explained(
 async def test_malformed_reply_falls_back_to_the_optimizer(
     client: AsyncClient, chat_model: FakeChatModel
 ) -> None:
-    """Without a usable draft every meal is planned deterministically, with a warning."""
+    """Without a usable draft every meal is planned deterministically, with a warning.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+        chat_model: The fake chat model the app uses.
+    """
     chat_model.reply = "Here is your plan: Monday ..."
 
     body = await plan(client, days=2)
@@ -270,7 +323,12 @@ async def test_malformed_reply_falls_back_to_the_optimizer(
 async def test_optimizer_replaces_a_poor_pick(
     client: AsyncClient, chat_model: FakeChatModel
 ) -> None:
-    """Cake for dinner breaks the goals and the slot; it's swapped, with the reason."""
+    """Cake for dinner breaks the goals and the slot; it's swapped, with the reason.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+        chat_model: The fake chat model the app uses.
+    """
     chat_model.reply = draft((1, "dinner", "Chocolate Cake"))
 
     body = await plan(client, days=1, slots=["dinner"], goals={"kcal": 800, "protein_g": 45})
@@ -284,7 +342,12 @@ async def test_optimizer_replaces_a_poor_pick(
 async def test_portions_are_scaled_to_the_kcal_goal(
     client: AsyncClient, chat_model: FakeChatModel
 ) -> None:
-    """Each day's servings move in quarters toward the kcal goal."""
+    """Each day's servings move in quarters toward the kcal goal.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+        chat_model: The fake chat model the app uses.
+    """
     chat_model.reply = draft((1, "lunch", "Lentil Soup"))
 
     low = await plan(client, days=1, slots=["lunch"], goals={"kcal": 800})
@@ -298,7 +361,12 @@ async def test_portions_are_scaled_to_the_kcal_goal(
 
 
 async def test_use_up_and_waste(client: AsyncClient, chat_model: FakeChatModel) -> None:
-    """Ingredients to use up are planned in and listed as already at home."""
+    """Ingredients to use up are planned in and listed as already at home.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+        chat_model: The fake chat model the app uses.
+    """
     chat_model.reply = "{}"
 
     body = await plan(client, days=2, slots=["lunch", "dinner"], use_up=["feta"], max_repeats=1)
@@ -310,7 +378,12 @@ async def test_use_up_and_waste(client: AsyncClient, chat_model: FakeChatModel) 
 
 
 async def test_saved_goals_are_the_default(client: AsyncClient, chat_model: FakeChatModel) -> None:
-    """Without goals in the request, the tracking goals are used."""
+    """Without goals in the request, the tracking goals are used.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+        chat_model: The fake chat model the app uses.
+    """
     chat_model.reply = "{}"
     await client.put("/api/tracking/goals", json={"kcal": 1500, "protein_g": 100})
 
@@ -321,7 +394,12 @@ async def test_saved_goals_are_the_default(client: AsyncClient, chat_model: Fake
 
 
 async def test_no_fitting_recipe_is_422(client: AsyncClient, chat_model: FakeChatModel) -> None:
-    """When everything is excluded the model isn't called and nothing is saved."""
+    """When everything is excluded the model isn't called and nothing is saved.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+        chat_model: The fake chat model the app uses.
+    """
     response = await client.post(URL, json={"diet": "vegan", "max_prep_minutes": 5})
 
     assert response.status_code == 422
@@ -331,7 +409,12 @@ async def test_no_fitting_recipe_is_422(client: AsyncClient, chat_model: FakeCha
 
 
 async def test_llm_unavailable_is_503(client: AsyncClient, chat_model: FakeChatModel) -> None:
-    """Transport failures are not masked by the fallback."""
+    """Transport failures are not masked by the fallback.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+        chat_model: The fake chat model the app uses.
+    """
     chat_model.error = LLMUnavailableError("Ollama is unreachable")
 
     response = await client.post(URL, json={})
@@ -340,7 +423,12 @@ async def test_llm_unavailable_is_503(client: AsyncClient, chat_model: FakeChatM
 
 
 async def test_log_plan_day_and_delete(client: AsyncClient, chat_model: FakeChatModel) -> None:
-    """Logging a day adds its meals to the food log; re-logging replaces them."""
+    """Logging a day adds its meals to the food log; re-logging replaces them.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+        chat_model: The fake chat model the app uses.
+    """
     chat_model.reply = "{}"
     body = await plan(client, days=2, slots=["lunch", "dinner"])
 
@@ -374,7 +462,12 @@ async def test_log_plan_day_and_delete(client: AsyncClient, chat_model: FakeChat
     ],
 )
 async def test_invalid_requests_are_rejected(client: AsyncClient, payload: dict[str, Any]) -> None:
-    """Out-of-range days, unknown slots and implausible goals fail validation."""
+    """Out-of-range days, unknown slots and implausible goals fail validation.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+        payload: A request body that must be rejected.
+    """
     response = await client.post(URL, json=payload)
 
     assert response.status_code == 422
@@ -390,7 +483,17 @@ def candidate(
     category: str = "Chicken",
     perishables: frozenset[str] = frozenset(),
 ) -> PlanCandidate:
-    """A synthetic candidate for one dinner slot."""
+    """Build a synthetic candidate for one dinner slot.
+
+    Args:
+        recipe_id: Id of the (transient) recipe.
+        kcal: Energy per serving.
+        category: Recipe category, for the slot fit.
+        perishables: Perishable foods the recipe uses.
+
+    Returns:
+        The candidate.
+    """
     recipe = Recipe(id=recipe_id, title=f"R{recipe_id}", category=category, tags=[])
     return PlanCandidate(
         recipe=recipe,
@@ -405,7 +508,16 @@ def candidate(
 
 
 def planner(days: int, goals: NutritionGoals, max_repeats: int = 7) -> _Planner:
-    """A dinner-only planner."""
+    """Build a dinner-only planner.
+
+    Args:
+        days: Days of the plan.
+        goals: Daily goals.
+        max_repeats: Times one recipe may appear.
+
+    Returns:
+        The planner.
+    """
     return _Planner(
         days=days,
         slots=(MealSlot.DINNER,),

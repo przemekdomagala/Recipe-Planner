@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Callable
+from typing import NoReturn
 
 import httpx
 import pytest
@@ -20,7 +21,16 @@ Handler = Callable[[httpx.Request], httpx.Response]
 
 
 def make_client(handler: Handler, *, dim: int = 3, batch_size: int = 32) -> OllamaClient:
-    """Client for a fake Ollama Cloud with an API key and nomic-style prefixes."""
+    """Create a client for a fake Ollama Cloud with an API key and nomic-style prefixes.
+
+    Args:
+        handler: Answers the client's requests.
+        dim: Expected embedding size.
+        batch_size: Maximum texts per embed request.
+
+    Returns:
+        The client.
+    """
     return OllamaClient(
         base_url="https://ollama.test/",
         api_key="secret",
@@ -40,7 +50,14 @@ async def test_chat_sends_auth_and_returns_content() -> None:
     seen: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        """Record the request and answer like Ollama."""
+        """Record the request and answer like Ollama.
+
+        Args:
+            request: The request the client sent.
+
+        Returns:
+            The fake server's response.
+        """
         seen.append(request)
         return httpx.Response(200, json={"message": {"role": "assistant", "content": " Hi! "}})
 
@@ -64,7 +81,14 @@ async def test_chat_sends_json_schema_and_token_override() -> None:
     seen: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        """Record the request and answer with JSON."""
+        """Record the request and answer with JSON.
+
+        Args:
+            request: The request the client sent.
+
+        Returns:
+            The fake server's response.
+        """
         seen.append(request)
         return httpx.Response(200, json={"message": {"content": '{"ok": true}'}})
 
@@ -83,7 +107,14 @@ async def test_chat_without_schema_sends_no_format() -> None:
     seen: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        """Record the request."""
+        """Record the request.
+
+        Args:
+            request: The request the client sent.
+
+        Returns:
+            The fake server's response.
+        """
         seen.append(request)
         return httpx.Response(200, json={"message": {"content": "ok"}})
 
@@ -98,7 +129,14 @@ async def test_no_auth_header_without_key() -> None:
     seen: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        """Record the request."""
+        """Record the request.
+
+        Args:
+            request: The request the client sent.
+
+        Returns:
+            The fake server's response.
+        """
         seen.append(request)
         return httpx.Response(200, json={"message": {"content": "ok"}})
 
@@ -120,7 +158,14 @@ async def test_embed_documents_batches_and_prefixes() -> None:
     batches: list[list[str]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        """Return one vector per input, encoding the global index."""
+        """Return one vector per input, encoding the global index.
+
+        Args:
+            request: The request the client sent.
+
+        Returns:
+            The fake server's response.
+        """
         inputs = json.loads(request.content)["input"]
         offset = sum(len(b) for b in batches)
         batches.append(inputs)
@@ -161,13 +206,22 @@ async def test_embedding_dimension_mismatch_is_rejected() -> None:
             LLMModelNotFoundError,
         ),
         (httpx.Response(500, json={"error": "boom"}), LLMResponseError),
+        (httpx.Response(500, text="plain text failure"), LLMResponseError),
         (httpx.Response(200, json={"unexpected": True}), LLMResponseError),
+        (httpx.Response(200, json={"message": {"content": 42}}), LLMResponseError),
+        (httpx.Response(200, json=["not", "an", "object"]), LLMResponseError),
+        (httpx.Response(200, text="not json"), LLMResponseError),
     ],
 )
 async def test_http_errors_map_to_domain_errors(
     response: httpx.Response, error: type[Exception]
 ) -> None:
-    """Ollama's error responses become specific `LLMError` subclasses."""
+    """Ollama's error responses become specific `LLMError` subclasses.
+
+    Args:
+        response: The HTTP response Ollama sends.
+        error: Expected exception type.
+    """
     async with make_client(lambda request: response) as client:
         with pytest.raises(error):
             await client.chat([ChatMessage("user", "x")])
@@ -177,7 +231,14 @@ async def test_connection_failure_is_unavailable() -> None:
     """Network errors become `LLMUnavailableError`."""
 
     def handler(request: httpx.Request) -> httpx.Response:
-        """Simulate a refused connection."""
+        """Simulate a refused connection.
+
+        Args:
+            request: The request the client sent.
+
+        Returns:
+            The fake server's response.
+        """
         raise httpx.ConnectError("refused", request=request)
 
     async with make_client(handler) as client:
@@ -218,3 +279,54 @@ def test_blank_settings_count_as_unset() -> None:
     assert config.embedding_server_url == config.ollama_base_url
     assert config.embedding_server_key is not None
     assert config.embedding_server_key.get_secret_value() == "k"
+
+
+async def test_timeout_is_unavailable() -> None:
+    """A timed-out request becomes `LLMUnavailableError`."""
+
+    def handler(request: httpx.Request) -> NoReturn:
+        """Simulate a server that doesn't answer in time.
+
+        Args:
+            request: The request the client sent.
+
+        Raises:
+            httpx.ReadTimeout: Always.
+        """
+        raise httpx.ReadTimeout("slow", request=request)
+
+    async with make_client(handler) as client:
+        with pytest.raises(LLMUnavailableError, match="timed out"):
+            await client.chat([ChatMessage("user", "x")])
+
+
+async def test_embedding_count_mismatch_is_rejected() -> None:
+    """A reply with fewer vectors than inputs is an `LLMResponseError`; no input, no call."""
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        """Return a single vector whatever was sent.
+
+        Args:
+            request: The request the client sent.
+
+        Returns:
+            The fake server's response.
+        """
+        calls.append(request)
+        return httpx.Response(200, json={"embeddings": [[0.0, 0.0, 0.0]]})
+
+    async with make_client(handler, dim=3) as client:
+        assert await client.embed_documents([]) == []
+        assert calls == []
+        with pytest.raises(LLMResponseError, match="number of embeddings"):
+            await client.embed_documents(["a", "b"])
+
+
+async def test_status_of_an_unreachable_server() -> None:
+    """`status` reports an unreachable server instead of raising."""
+    async with make_client(lambda request: httpx.Response(503)) as client:
+        status = await client.status()
+
+    assert status.reachable is False
+    assert status.chat_model_available is False

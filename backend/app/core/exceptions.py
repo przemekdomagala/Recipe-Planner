@@ -5,26 +5,24 @@ class DuplicateIngredientError(Exception):
     """Raised when creating an ingredient whose name already exists."""
 
     def __init__(self, name: str) -> None:
-        """Store the conflicting ingredient name.
+        """Build the error message.
 
         Args:
             name: The (normalized) name that already exists.
         """
         super().__init__(f"Ingredient '{name}' already exists")
-        self.name = name
 
 
 class IngredientsNotFoundError(Exception):
     """Raised when a recipe references ingredient ids that don't exist."""
 
     def __init__(self, missing_ids: list[int]) -> None:
-        """Store the ingredient ids that could not be found.
+        """Build the error message.
 
         Args:
             missing_ids: Sorted list of unknown ingredient ids.
         """
         super().__init__(f"Unknown ingredient ids: {missing_ids}")
-        self.missing_ids = missing_ids
 
 
 class LLMError(Exception):
@@ -39,13 +37,12 @@ class LLMModelNotFoundError(LLMError):
     """Raised when the configured model isn't installed in the LLM backend."""
 
     def __init__(self, model: str) -> None:
-        """Store the missing model name.
+        """Build the error message.
 
         Args:
             model: Model tag that the backend doesn't know, e.g. `gemma4:31b`.
         """
         super().__init__(f"Model '{model}' is not available; pull it with `ollama pull {model}`")
-        self.model = model
 
 
 class LLMResponseError(LLMError):
@@ -68,7 +65,7 @@ class NoRecipesFitError(Exception):
     """Raised when no retrieved recipe satisfies a meal plan's restrictions."""
 
     def __init__(self, retrieved: int) -> None:
-        """Store how many recipes were retrieved (and all excluded).
+        """Build the error message.
 
         Args:
             retrieved: Number of recipes retrieved for the plan.
@@ -79,17 +76,15 @@ class NoRecipesFitError(Exception):
             else f"None of the {retrieved} retrieved recipes fits these restrictions."
         )
         super().__init__(detail)
-        self.retrieved = retrieved
 
 
 class RecipeNotFoundError(Exception):
     """Raised when a request references a recipe id that doesn't exist."""
 
     def __init__(self, recipe_id: int) -> None:
-        """Store the unknown recipe id.
+        """Build the error message.
 
         Args:
             recipe_id: The id that could not be found.
         """
         super().__init__(f"Recipe {recipe_id} not found")
-        self.recipe_id = recipe_id

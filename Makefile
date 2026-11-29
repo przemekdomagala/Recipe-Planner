@@ -12,7 +12,7 @@ SP := $(EMPTY) $(EMPTY)
 .DEFAULT_GOAL := help
 
 .PHONY: help install up up-d down reset logs db dev fe-dev seed reindex llm-status \
-        lint format typecheck test test-pg check fe-lint fe-build clean
+        lint format typecheck test coverage test-pg check fe-lint fe-build clean
 
 help:
 	$(info Usage: make TARGET [ARGS=...])
@@ -33,10 +33,11 @@ help:
 	$(info $(SP)$(SP)reindex     embed recipes with missing/stale chunks (ARGS="--force" for all))
 	$(info $(SP)$(SP)llm-status  check the Ollama connection and models)
 	$(info Backend quality)
-	$(info $(SP)$(SP)lint        ruff check)
+	$(info $(SP)$(SP)lint        ruff check + pydoclint (Args/Returns in every docstring))
 	$(info $(SP)$(SP)format      ruff format + ruff check --fix)
 	$(info $(SP)$(SP)typecheck   mypy (strict))
 	$(info $(SP)$(SP)test        pytest on in-memory SQLite)
+	$(info $(SP)$(SP)coverage    pytest with a coverage report (fails under 95%))
 	$(info $(SP)$(SP)test-pg     pytest on the compose Postgres (database recipe_test))
 	$(info $(SP)$(SP)check       lint + format check + typecheck + test + frontend lint/build)
 	$(info Frontend)
@@ -99,6 +100,7 @@ llm-status:
 
 lint:
 	$(BACKEND) uv run ruff check . $(ARGS)
+	$(BACKEND) uv run pydoclint app tests
 
 format:
 	$(BACKEND) uv run ruff format .
@@ -110,6 +112,9 @@ typecheck:
 test:
 	$(BACKEND) uv run pytest $(ARGS)
 
+coverage:
+	$(BACKEND) uv run pytest --cov --cov-report=term --cov-report=html:.artifacts/htmlcov $(ARGS)
+
 # Tables are dropped after every test, hence a separate throw-away database.
 # The leading "-" ignores the error when recipe_test already exists.
 test-pg: export TEST_DATABASE_URL := $(TEST_DATABASE_URL_PG)
@@ -119,9 +124,10 @@ test-pg: db
 
 check:
 	$(BACKEND) uv run ruff check .
+	$(BACKEND) uv run pydoclint app tests
 	$(BACKEND) uv run ruff format --check .
 	$(BACKEND) uv run mypy
-	$(BACKEND) uv run pytest
+	$(BACKEND) uv run pytest --cov
 	$(FRONTEND) npm run lint
 	$(FRONTEND) npm run build
 

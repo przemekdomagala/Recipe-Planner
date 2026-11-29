@@ -8,7 +8,11 @@ from httpx import ASGITransport, AsyncClient
 
 
 async def test_health(client: AsyncClient) -> None:
-    """The health endpoint reports `ok`."""
+    """The health endpoint reports `ok`.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+    """
     response = await client.get("/health")
 
     assert response.status_code == 200
@@ -19,7 +23,14 @@ async def test_llm_health_reports_models() -> None:
     """`/health/llm` lists reachability and which configured models are installed."""
 
     def handler(request: httpx.Request) -> httpx.Response:
-        """Pretend only the embedding model is available."""
+        """Pretend only the embedding model is available.
+
+        Args:
+            request: The request the client sent.
+
+        Returns:
+            The fake server's response.
+        """
         return httpx.Response(200, json={"models": [{"name": "nomic-embed-text:latest"}]})
 
     cloud_handler = lambda request: httpx.Response(  # noqa: E731
