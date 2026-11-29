@@ -12,6 +12,15 @@ from app.schemas.fridge import (
 )
 from app.schemas.ingest import ExternalIngredient, ExternalRecipe
 from app.schemas.ingredient import IngredientCreate, IngredientRead, normalize_ingredient_name
+from app.schemas.invention import (
+    InventedIngredient,
+    InventedRecipe,
+    InventionRequest,
+    InventionResponse,
+    InventionSource,
+    Substitution,
+    ValidationReport,
+)
 from app.schemas.meal_plan import (
     MealPlanRead,
     MealPlanRequest,
@@ -65,6 +74,11 @@ __all__ = [
     "FridgeSuggestion",
     "IngredientCreate",
     "IngredientRead",
+    "InventedIngredient",
+    "InventedRecipe",
+    "InventionRequest",
+    "InventionResponse",
+    "InventionSource",
     "MatchedChunk",
     "MealPlanRead",
     "MealPlanRequest",
@@ -85,5 +99,7 @@ __all__ = [
     "RecipeSearchResponse",
     "Remaining",
     "ShoppingItem",
+    "Substitution",
+    "ValidationReport",
     "normalize_ingredient_name",
 ]

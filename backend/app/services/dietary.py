@@ -13,6 +13,7 @@ suggestions, not a substitute for reading labels.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Final, Protocol
@@ -126,6 +127,10 @@ _MEAT: Final = _FoodGroup.of(
 )
 _HONEY: Final = _FoodGroup.of("honey", "honey, beeswax, royal jelly")
 
+# Splits free text (recipe steps) into ingredient-sized phrases, so that an exemption only
+# clears its own phrase: in "add the coconut milk and the milk", the second "milk" counts.
+_PHRASE_BREAK = re.compile(r"[,;:.!?()\n]|\b(?:and|or|with|then|plus|into|onto|over)\b", re.I)
+
 _SEAFOOD = (
     _ALLERGENS[Allergen.FISH],
     _ALLERGENS[Allergen.CRUSTACEANS],
@@ -231,6 +236,18 @@ class DietaryConstraints:
             if contains_phrase(tokens, phrase)
         )
         return list(dict.fromkeys(found))
+
+    def text_violations(self, text: str) -> list[Violation]:
+        """Restricted foods mentioned in free text such as a recipe step.
+
+        The text is split into short phrases first (see `_PHRASE_BREAK`), and each phrase
+        is checked like an ingredient name. A mention counts even when negated ("instead
+        of butter"): generated steps must not name restricted foods at all.
+        """
+        if self.is_empty:
+            return []
+        phrases = (" ".join(part.split()) for part in _PHRASE_BREAK.split(text) if part)
+        return self.violations(phrase for phrase in phrases if phrase)
 
     def violations(self, ingredients: Iterable[str]) -> list[Violation]:
         """Every (ingredient, reason) pair that breaks the restrictions, in input order."""

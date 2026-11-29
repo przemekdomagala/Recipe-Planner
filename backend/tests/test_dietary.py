@@ -119,3 +119,23 @@ def test_empty_constraints_allow_everything() -> None:
     assert constraints.is_empty
     assert constraints.violations(["Bacon", "Butter"]) == []
     assert constraints.describe() == "none"
+
+
+def test_text_violations_judge_each_phrase_on_its_own() -> None:
+    """An exemption only clears its own phrase; negated mentions still count."""
+    constraints = DietaryConstraints(frozenset({Allergen.DAIRY}), Diet.VEGETARIAN)
+
+    assert constraints.text_violations("Add the coconut milk and the milk.") == [
+        Violation("the milk", "contains dairy")
+    ]
+    assert constraints.text_violations("Spread peanut butter, then add butter") == [
+        Violation("add butter", "contains dairy")
+    ]
+    assert constraints.text_violations("Use oil instead of butter") == [
+        Violation("Use oil instead of butter", "contains dairy")
+    ]
+    assert constraints.text_violations("Season with nutmeg; fry until golden.") == []
+    assert [str(v) for v in constraints.text_violations("Pour in the chicken stock")] == [
+        "Pour in the chicken stock: not vegetarian (meat)"
+    ]
+    assert DietaryConstraints().text_violations("Fry the bacon in butter.") == []

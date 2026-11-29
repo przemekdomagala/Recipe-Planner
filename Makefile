@@ -11,7 +11,7 @@ SP := $(EMPTY) $(EMPTY)
 
 .DEFAULT_GOAL := help
 
-.PHONY: help install up up-d down reset logs db dev fe-dev seed reindex llm-status \
+.PHONY: help install up up-d down reset logs db dev fe-dev seed reindex llm-status invent \
         lint format typecheck test test-pg check fe-lint fe-build clean
 
 help:
@@ -32,6 +32,7 @@ help:
 	$(info $(SP)$(SP)seed        import + embed all TheMealDB recipes (ARGS="--limit 20" etc.))
 	$(info $(SP)$(SP)reindex     embed recipes with missing/stale chunks (ARGS="--force" for all))
 	$(info $(SP)$(SP)llm-status  check the Ollama connection and models)
+	$(info $(SP)$(SP)invent      invent a recipe in the terminal (ARGS='--ingredients "rice, peas" --diet vegan'))
 	$(info Backend quality)
 	$(info $(SP)$(SP)lint        ruff check)
 	$(info $(SP)$(SP)format      ruff format + ruff check --fix)
@@ -94,6 +95,9 @@ reindex: db
 
 llm-status:
 	$(BACKEND) uv run python -m app.cli llm-status
+
+invent: db
+	$(BACKEND) uv run python -m app.cli invent $(ARGS)
 
 # --- Backend quality -------------------------------------------------------------------
 
