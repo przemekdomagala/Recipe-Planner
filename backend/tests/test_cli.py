@@ -1,6 +1,7 @@
 """Tests for the command-line tasks (`python -m app.cli`)."""
 
 import contextlib
+import json
 from collections.abc import Callable
 
 import httpx
@@ -12,7 +13,7 @@ from app.db.base import Base
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
-from tests.fakes import FakeEmbedder
+from tests.fakes import FakeChatModel, FakeEmbedder
 from tests.test_themealdb import make_meal
 
 Handler = Callable[[httpx.Request], httpx.Response]
@@ -163,3 +164,61 @@ def test_source_errors_exit_with_1(
     assert cli.main(["ingest-mealdb", "--letters", "a"]) == 1
 
     assert "Error: TheMealDB request for 'a' failed" in capsys.readouterr().err
+
+
+def test_invent_prints_the_recipe(
+    monkeypatch: pytest.MonkeyPatch, embedder: FakeEmbedder, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`invent` prints the model's validated recipe with its ingredients and steps.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+        embedder: The fake embedder the command uses.
+        capsys: Pytest's output capture.
+    """
+    reply = {
+        "title": "Chickpea Spinach Stew",
+        "summary": "A quick stew.",
+        "servings": 2,
+        "ingredients": [
+            {"name": "chickpeas", "quantity": 400, "unit": "g"},
+            {"name": "spinach", "quantity": 200, "unit": "g"},
+        ],
+        "steps": ["Warm the chickpeas for 10 minutes.", "Stir in the spinach."],
+        "substitutions": [{"original": "cream", "substitute": None, "reason": "dairy-free"}],
+    }
+    chat = FakeChatModel(json.dumps(reply))
+    monkeypatch.setattr(
+        OllamaClient, "for_chat", classmethod(lambda cls: contextlib.nullcontext(chat))
+    )
+
+    code = cli.main(["invent", "--ingredients", "chickpeas, spinach", "--allergen", "dairy"])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "Chickpea Spinach Stew  [llm, model: fake-chat]" in out
+    assert " * 400 g chickpeas" in out
+    assert "  1. Warm the chickpeas for 10 minutes." in out
+    assert "Grounded in: no reference" in out
+
+
+def test_invent_exit_codes(
+    monkeypatch: pytest.MonkeyPatch, embedder: FakeEmbedder, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An invalid request exits with 2; no usable recipe (and nothing to fall back on), 1.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+        embedder: The fake embedder the command uses.
+        capsys: Pytest's output capture.
+    """
+    chat = FakeChatModel("not a recipe")
+    monkeypatch.setattr(
+        OllamaClient, "for_chat", classmethod(lambda cls: contextlib.nullcontext(chat))
+    )
+
+    assert cli.main(["invent"]) == 2
+    assert "Invalid request" in capsys.readouterr().err
+
+    assert cli.main(["invent", "--idea", "soup"]) == 1
+    assert "Error: No recipe could be invented" in capsys.readouterr().err

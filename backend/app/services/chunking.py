@@ -103,7 +103,7 @@ def chunk_recipe(document: RecipeDocument, *, max_chars: int = 1000) -> list[Chu
     """
     chunks = [ChunkDraft(ChunkKind.OVERVIEW, _overview(document))]
 
-    windows = _pack(_steps(document.instructions), max_chars=max_chars)
+    windows = _pack(split_steps(document.instructions), max_chars=max_chars)
     for index, window in enumerate(windows, start=1):
         part = f" (part {index}/{len(windows)})" if len(windows) > 1 else ""
         header = f"Recipe: {document.title}\nMethod{part}:\n"
@@ -132,7 +132,7 @@ def _overview(document: RecipeDocument) -> str:
     return "\n".join(lines)
 
 
-def _steps(instructions: str) -> list[str]:
+def split_steps(instructions: str) -> list[str]:
     """Split instructions into steps: one per non-empty line, without "STEP n" headers.
 
     Args:

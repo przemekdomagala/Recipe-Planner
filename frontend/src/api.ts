@@ -406,3 +406,101 @@ export const logFood = (entry: NewFoodLogEntry): Promise<FoodLogEntry> =>
 /** Delete a food log entry. */
 export const deleteFoodLogEntry = (id: number): Promise<void> =>
   request(`/api/tracking/entries/${id}`, { method: 'DELETE' })
+
+/** What to invent: from the fridge, from an idea, or as a variant of a recipe (`InventionRequest`). */
+export interface InventionRequest {
+  ingredients?: string[]
+  idea?: string | null
+  /** Adapt this recipe instead of inventing from scratch. */
+  base_recipe_id?: number | null
+  allergens?: Allergen[]
+  diet?: Diet | null
+  avoid?: string[]
+  /** 10–480 minutes. */
+  max_prep_minutes?: number | null
+  /** 1–12, default 2. */
+  servings?: number
+  /** Use only the listed ingredients (plus staples, if assumed). */
+  only_fridge?: boolean
+  assume_staples?: boolean
+  filters?: SearchFilters
+}
+
+/** One ingredient line of an invented recipe (`InventedIngredient`). */
+export interface InventedIngredient {
+  name: string
+  quantity: number | null
+  unit: string | null
+  /** In the fridge (or a staple). */
+  have: boolean
+}
+
+/** A generated recipe; also the payload for saving it (`InventedRecipe`). */
+export interface InventedRecipe {
+  title: string
+  summary: string
+  category: string | null
+  area: string | null
+  tags: string[]
+  servings: number
+  ingredients: InventedIngredient[]
+  steps: string[]
+}
+
+/** How the returned recipe came about, from most to least creative (`Strategy`). */
+export type InventionStrategy = 'llm' | 'llm_repaired' | 'rule_adapted' | 'retrieved_fallback'
+
+/** An ingredient changed for the restrictions or the fridge (`Substitution`). */
+export interface Substitution {
+  original: string
+  /** `null` means it's left out. */
+  substitute: string | null
+  reason: string
+  source: 'llm' | 'rules'
+}
+
+/** A knowledge-base recipe the invention was grounded on (`InventionSource`). */
+export interface InventionSource {
+  recipe_id: number
+  title: string
+  similarity: number
+  /** The model says it drew on this recipe. */
+  used: boolean
+}
+
+/** What the rules checked on the way to the returned recipe (`ValidationReport`). */
+export interface ValidationReport {
+  passed: boolean
+  /** Model drafts generated (first draft + repairs). */
+  attempts: number
+  /** Problems of earlier drafts that led to a repair or a fallback. */
+  rejected: string[]
+  /** Soft goals the returned recipe misses (prep time, fridge-only). */
+  warnings: string[]
+}
+
+/** An invented recipe that satisfies every restriction of the request (`InventionResponse`). */
+export interface InventionResponse {
+  recipe: InventedRecipe
+  strategy: InventionStrategy
+  substitutions: Substitution[]
+  used_ingredients: string[]
+  missing_ingredients: string[]
+  per_serving: Nutrients
+  /** Share (0–1) of ingredient lines the nutrition lexicon recognized. */
+  nutrition_coverage: number
+  prep_minutes: number
+  base_recipe: InventionSource | null
+  sources: InventionSource[]
+  validation: ValidationReport
+  /** Chat model that wrote the recipe; `null` for the retrieved fallback. */
+  model: string | null
+}
+
+/** Invent (or adapt) a recipe grounded in the knowledge base and checked by the rules. */
+export const inventRecipe = (invention: InventionRequest): Promise<InventionResponse> =>
+  request('/api/inventions', { method: 'POST', body: JSON.stringify(invention) })
+
+/** Save an invented recipe to the knowledge base (`source: "invented"`). */
+export const saveInvention = (recipe: InventedRecipe): Promise<Recipe> =>
+  request('/api/inventions/save', { method: 'POST', body: JSON.stringify(recipe) })

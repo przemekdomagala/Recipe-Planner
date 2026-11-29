@@ -2,6 +2,7 @@
 
 from app.schemas.ingest import ExternalRecipe
 from app.services.ingestion import ingest_recipes
+from app.services.recipe_search import search_fused
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -110,3 +111,33 @@ async def test_search_rejects_blank_query(client: AsyncClient) -> None:
     for query in ("", "   "):
         response = await client.post("/api/recipes/search", json={"query": query})
         assert response.status_code == 422
+
+
+async def test_fused_search_merges_queries_by_rank(
+    db_session: AsyncSession, embedder: FakeEmbedder
+) -> None:
+    """Recipes found by several queries rank first; each query contributes its matches.
+
+    Args:
+        db_session: Session on the test database.
+        embedder: The fake embedder the app uses.
+    """
+    await seed(db_session, embedder)
+
+    hits = await search_fused(
+        db_session,
+        [
+            "spaghetti with eggs and pecorino",
+            "Italian pizza with mozzarella",
+            "  ",
+            "Italian pizza with mozzarella",
+        ],
+        embedder,
+        limit=2,
+    )
+
+    assert [hit.title for hit in hits] == ["Spaghetti Carbonara", "Margherita Pizza"]
+    assert all(hit.score == max(match.score for match in hit.matches) for hit in hits)
+
+    single = await search_fused(db_session, ["slow cook beef"], embedder, limit=1)
+    assert [hit.title for hit in single] == ["Beef Rendang"]
