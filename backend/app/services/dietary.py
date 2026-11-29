@@ -13,11 +13,11 @@ suggestions, not a substitute for reading labels.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
-from typing import Final
+from typing import Final, Protocol
 
-from app.schemas.fridge import Allergen, Diet, FridgeRequest
+from app.schemas.fridge import Allergen, Diet
 from app.services.ingredient_text import Tokens, contains_phrase, tokenize
 
 
@@ -144,6 +144,25 @@ _DIET_EXCLUDES: Final[dict[Diet, tuple[_FoodGroup, ...]]] = {
 }
 
 
+class Restrictions(Protocol):
+    """Any request stating restrictions (fridge suggestions, meal plans)."""
+
+    @property
+    def allergens(self) -> Sequence[Allergen]:
+        """Allergens to keep out."""
+        ...
+
+    @property
+    def diet(self) -> Diet | None:
+        """Diet to respect."""
+        ...
+
+    @property
+    def avoid(self) -> Sequence[str]:
+        """Other ingredients to keep out."""
+        ...
+
+
 @dataclass(frozen=True, slots=True)
 class Violation:
     """An ingredient that breaks a restriction, and why."""
@@ -171,8 +190,8 @@ class DietaryConstraints:
         object.__setattr__(self, "_avoid_tokens", tuple(item for item in tokens if item[1]))
 
     @classmethod
-    def from_request(cls, request: FridgeRequest) -> DietaryConstraints:
-        """The restrictions stated in a fridge request."""
+    def from_request(cls, request: Restrictions) -> DietaryConstraints:
+        """The restrictions stated in a request."""
         return cls(frozenset(request.allergens), request.diet, tuple(request.avoid))
 
     @property

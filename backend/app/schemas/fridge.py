@@ -35,7 +35,7 @@ class Diet(StrEnum):
     PESCATARIAN = "pescatarian"
 
 
-def _clean_names(values: list[str]) -> list[str]:
+def clean_ingredient_names(values: list[str]) -> list[str]:
     """Normalize ingredient names, dropping blanks and duplicates (first one wins)."""
     return list(dict.fromkeys(name for name in map(normalize_ingredient_name, values) if name))
 
@@ -69,7 +69,7 @@ class FridgeRequest(BaseModel):
     @classmethod
     def clean_ingredients(cls, value: list[str]) -> list[str]:
         """Normalize names and require at least one non-blank ingredient."""
-        cleaned = _clean_names(value)
+        cleaned = clean_ingredient_names(value)
         if not cleaned:
             raise ValueError("list at least one ingredient")
         return cleaned
@@ -78,7 +78,7 @@ class FridgeRequest(BaseModel):
     @classmethod
     def clean_avoid(cls, value: list[str]) -> list[str]:
         """Normalize names, dropping blanks and duplicates."""
-        return _clean_names(value)
+        return clean_ingredient_names(value)
 
     @field_validator("allergens")
     @classmethod
