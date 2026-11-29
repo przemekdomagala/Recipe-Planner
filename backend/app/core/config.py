@@ -65,6 +65,16 @@ class Settings(BaseSettings):
     # Token cap for the structured (JSON) suggestions reply.
     fridge_max_tokens: int = Field(default=1200, gt=0)
 
+    # --- Meal planning & nutrition ------------------------------------------------------
+    # Servings assumed for a recipe whose size can't be estimated (no recognized amounts).
+    default_recipe_servings: int = Field(default=4, ge=1, le=12)
+    # Recipes retrieved per meal slot (breakfast, lunch, dinner) for a plan.
+    meal_plan_candidates_per_slot: int = Field(default=20, ge=1, le=50)
+    # Best candidates put into the LLM prompt; the optimizer may also use the rest.
+    meal_plan_context_recipes: int = Field(default=16, ge=1, le=40)
+    # Token cap for the structured (JSON) plan reply (a week of 3 meals is ~21 entries).
+    meal_plan_max_tokens: int = Field(default=1500, gt=0)
+
     # --- Data sources -------------------------------------------------------------------
     # "1" is TheMealDB's public test key.
     themealdb_base_url: str = "https://www.themealdb.com/api/json/v1/1"

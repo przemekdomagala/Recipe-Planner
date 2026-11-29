@@ -4,7 +4,7 @@ Web application focused on personalized meal planning, dietary management, and s
 
 ## Current Project stage
 
-**Milestone 2: recipe knowledge base & RAG foundation.** A FastAPI + async SQLAlchemy backend, a React (Vite + TypeScript) frontend and a PostgreSQL database with the **pgvector** extension are wired together through Docker Compose. Recipes from [TheMealDB](https://www.themealdb.com/api.php) are chunked, embedded and searched semantically. A RAG assistant answers questions with **qwen3.5:4b** in the local Ollama app.
+**Milestone 4: AI meal planning & nutrition.** Weekly meal plans are drafted by the LLM from retrieved recipes, then validated and adjusted by deterministic nutrition and waste-minimization logic; meals can be logged for daily macro tracking. Earlier milestones: a FastAPI + async SQLAlchemy backend, a React (Vite + TypeScript) frontend and a PostgreSQL database with the **pgvector** extension are wired together through Docker Compose. Recipes from [TheMealDB](https://www.themealdb.com/api.php) are chunked, embedded and searched semantically. A RAG assistant answers questions with **qwen3.5:4b** in the local Ollama app.
 
 | Area                      | State                                                                  |
 | ------------------------- | ---------------------------------------------------------------------- |
@@ -13,8 +13,11 @@ Web application focused on personalized meal planning, dietary management, and s
 | Knowledge base            | Implemented: TheMealDB import (`make seed`), idempotent upserts, chunking + embeddings in `recipe_chunks` (pgvector, HNSW) |
 | RAG search                | Implemented: `POST /api/recipes/search` (semantic search with category/cuisine filters) |
 | LLM                       | Implemented: `POST /api/assistant/ask`, answers grounded in retrieved recipes (local Ollama app) |
-| Meal planning, dietary management, AI recipe generation | Not started                              |
-| Backend tests             | CRUD, chunking, ingestion, search, assistant, HTTP clients; SQLite by default, optionally Postgres |
+| Fridge suggestions        | Implemented: `POST /api/fridge/suggestions`, constraint-checked (allergens, diets, dislikes) |
+| Meal planning             | Implemented: `POST /api/meal-plans`, weekly plans (goals, prep-time limit, restrictions, preferences, use-up items), shopping list, saved plans |
+| Nutrition & tracking      | Implemented: estimated nutrition and prep time per recipe, daily goals, food log, day summaries and history |
+| AI recipe generation      | Not started                                                            |
+| Backend tests             | CRUD, chunking, ingestion, search, assistant, fridge, meal plans, nutrition, tracking, HTTP clients; SQLite by default, optionally Postgres |
 | Frontend tests            | None yet                                                               |
 
 ```
@@ -136,6 +139,17 @@ Running tests inside the backend container is not supported because the image de
 | GET    | `/api/recipes/{id}`     | Get one recipe                                           |
 | POST   | `/api/recipes/search`   | Semantic search: `{query, limit, filters: {category, area}, min_score}` → recipes with their matching chunks |
 | POST   | `/api/assistant/ask`    | RAG answer: `{question, max_recipes, filters}` → `{answer, model, sources}` |
+| POST   | `/api/fridge/suggestions` | Recipes for what's in the fridge, checked against allergens, diet and dislikes |
+| GET    | `/api/recipes/{id}/nutrition` | Estimated kcal/macros (total and per serving), servings, prep time |
+| POST   | `/api/meal-plans`       | Generate and save a plan: `{days, slots, goals, max_prep_minutes, allergens, diet, avoid, preferences, use_up, max_repeats, people}` (`422` if no recipe fits) |
+| GET    | `/api/meal-plans`, `/api/meal-plans/{id}` | Saved plans; a plan's nutrition and shopping list are recomputed from its recipes |
+| DELETE | `/api/meal-plans/{id}`  | Delete a plan (logged food is kept)                      |
+| POST   | `/api/meal-plans/{id}/days/{day}/log` | Log a plan day's meals (re-logging replaces them) |
+| GET/PUT | `/api/tracking/goals`  | Daily kcal/protein/carbs/fat goals (EU reference intakes by default; also the default for plans) |
+| POST   | `/api/tracking/entries` | Log `{recipe_id, servings}` (estimated) or `{name, kcal, ...}` (manual) |
+| DELETE | `/api/tracking/entries/{id}` | Delete a log entry                                  |
+| GET    | `/api/tracking/days/{date}` | Entries, totals, goals and what's left               |
+| GET    | `/api/tracking/history` | Daily totals for `start`..`end` (default: the last 7 days) |
 
 LLM failures map to `503` (Ollama unreachable, model missing, no cloud credits) or `502` (invalid upstream response).
 
@@ -155,3 +169,18 @@ question ──► embed query ──► top-k chunks (cosine) ──► group b
 - **Generation** (`services/assistant.py`): the retrieved recipes go into the prompt as numbered context. The model answers only from them, cites `[n]` and replies in the question's language. If nothing is retrieved, the LLM isn't called.
 - The services depend on the `Embedder` / `ChatModel` protocols (`services/llm.py`), so the provider can be swapped and the tests use deterministic fakes.
 - `nomic-embed-text` is English-centric, and TheMealDB is English. For non-English queries, consider a multilingual embedder such as `bge-m3` (`EMBEDDING_DIM=1024`, then `make reset && make seed`).
+
+## Meal planning & nutrition
+
+```
+request ──► one search per meal slot ──► candidates ──► hard constraints (allergens, diet, avoid, prep limit) ──► excluded
+                                              │
+                                              └──► numbered context ──► LLM draft (JSON schema) ──► validate & optimize ──► saved plan
+```
+
+- **Nutrition** (`services/nutrition.py`): TheMealDB has no nutrition data, so it's estimated. Ingredient names are matched against a food lexicon (per 100 g, rounded USDA values; the most specific phrase wins, so "chicken stock" is stock). Measures (`1.5 cups`, `200 g`, `2 large`, `1 can`) become grams through piece weights and densities. Servings are estimated from the recipe's size (at most ~450 g or ~700 kcal per serving), and large amounts of frying oil count only what's absorbed. On a sample of 415 TheMealDB recipes, the lexicon recognizes ~98% of ingredient lines. Unknown ingredients count as zero and are reported (`coverage`, `unmatched_ingredients`).
+- **Prep time** (`services/prep_time.py`): hands-on time from the ingredient count plus every duration the instructions mention ("simmer 20 minutes", "1-1½ hours", "overnight"; ranges count with their upper bound).
+- **Plan generation** (`services/meal_plan.py`): the model sees per-serving kcal/macros, prep time, suitable meals, fresh ingredients and use-up matches for each candidate, and returns `{meals: [{day, slot, recipe}], summary}`. The JSON schema only allows valid days, slots and recipe numbers.
+- **Validation and adjustment**: a recipe twice on one day or beyond `max_repeats` is dropped. Then a local search fills empty slots and swaps meals while that improves an objective made of: distance to the daily goals (after scaling each day's portions in quarter servings, 0.5–2), single-use perishables (waste), use of `use_up` items, slot fit (no dessert for dinner) and variety. The model's picks get a bonus, so they're only replaced for a real gain. Every change is listed in `adjustments` with its reason. If the reply isn't valid JSON, the optimizer plans everything.
+- Generating a week with `qwen3.5:4b` on a laptop takes a few minutes, mostly prompt processing (`MEAL_PLAN_CONTEXT_RECIPES` sets how many candidates go into the prompt). The Ollama timeout is `OLLAMA_TIMEOUT_SECONDS` (300 s).
+- The new tables (`meal_plans`, `meal_plan_entries`, `nutrition_goals`, `food_log_entries`) are created at start-up; no `make reset` is needed when upgrading from milestone 3.

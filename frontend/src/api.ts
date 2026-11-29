@@ -69,6 +69,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     }
     throw new Error(detail)
   }
+  // 204 No Content (deletes) has no body to parse.
+  if (response.status === 204) return undefined as T
   return (await response.json()) as T
 }
 
@@ -229,3 +231,178 @@ export interface FridgeResponse {
 /** Ask for recipes that use what's in the fridge and respect the given restrictions. */
 export const suggestFromFridge = (fridge: FridgeRequest): Promise<FridgeResponse> =>
   request('/api/fridge/suggestions', { method: 'POST', body: JSON.stringify(fridge) })
+
+/** A meal of the day (`MealSlot`). */
+export type MealSlot = 'breakfast' | 'lunch' | 'dinner'
+
+/** Energy and macronutrients; estimates (`Nutrients`). */
+export interface Nutrients {
+  kcal: number
+  protein_g: number
+  carbs_g: number
+  fat_g: number
+}
+
+/** Daily targets; `null` means no target (`NutritionGoals`). */
+export interface NutritionGoals {
+  kcal: number | null
+  protein_g: number | null
+  carbs_g: number | null
+  fat_g: number | null
+}
+
+/** What a weekly plan must achieve and respect (`MealPlanRequest`). */
+export interface MealPlanRequest {
+  /** ISO date; defaults to today. */
+  start_date?: string | null
+  /** 1–7, default 7. */
+  days?: number
+  slots?: MealSlot[]
+  /** Defaults to the saved tracking goals. */
+  goals?: NutritionGoals | null
+  max_prep_minutes?: number | null
+  allergens?: Allergen[]
+  diet?: Diet | null
+  avoid?: string[]
+  preferences?: string | null
+  /** Ingredients at home that the plan should use up. */
+  use_up?: string[]
+  /** Times one recipe may appear, default 2. */
+  max_repeats?: number
+  /** Scales the shopping list, default 1. */
+  people?: number
+}
+
+/** One meal of a plan; nutrition is for the planned servings (`PlannedMeal`). */
+export interface PlannedMeal {
+  slot: MealSlot
+  recipe_id: number
+  title: string
+  category: string | null
+  area: string | null
+  thumbnail_url: string | null
+  /** Recipe servings per person, scaled toward the kcal goal. */
+  servings: number
+  prep_minutes: number
+  nutrition: Nutrients
+  /** `"llm"` if the model chose it, `"optimizer"` if the validation did. */
+  source: 'llm' | 'optimizer'
+}
+
+/** One day of a plan (`PlanDay`). */
+export interface PlanDay {
+  day: number
+  date: string
+  meals: PlannedMeal[]
+  totals: Nutrients
+}
+
+/** An ingredient to buy for the plan (`ShoppingItem`). */
+export interface ShoppingItem {
+  name: string
+  amounts: string[]
+  meals: number
+  perishable: boolean
+  /** Listed in `use_up`, so already at home. */
+  have: boolean
+}
+
+/** A saved plan without its contents (`MealPlanSummary`). */
+export interface MealPlanSummary {
+  id: number
+  created_at: string
+  start_date: string
+  days: number
+  slots: MealSlot[]
+  model: string | null
+}
+
+/** A saved plan with meals, nutrition, shopping list and validation notes (`MealPlanRead`). */
+export interface MealPlan extends MealPlanSummary {
+  goals: NutritionGoals
+  restrictions: string
+  preferences: string | null
+  summary: string | null
+  plan: PlanDay[]
+  daily_average: Nutrients
+  shopping_list: ShoppingItem[]
+  /** Perishables only one meal uses (likely waste). */
+  single_use_perishables: string[]
+  /** Changes made to the model's draft, and why. */
+  adjustments: string[]
+  warnings: string[]
+  excluded: ExcludedRecipe[]
+}
+
+/** Generate and save a plan (can take a few minutes with a local model). */
+export const createMealPlan = (body: MealPlanRequest): Promise<MealPlan> =>
+  request('/api/meal-plans', { method: 'POST', body: JSON.stringify(body) })
+
+/** Saved plans, newest first. */
+export const listMealPlans = (): Promise<MealPlanSummary[]> => request('/api/meal-plans')
+
+/** One saved plan. */
+export const getMealPlan = (id: number): Promise<MealPlan> => request(`/api/meal-plans/${id}`)
+
+/** Delete a saved plan (logged food is kept). */
+export const deleteMealPlan = (id: number): Promise<void> =>
+  request(`/api/meal-plans/${id}`, { method: 'DELETE' })
+
+/** One logged meal or snack (`FoodLogRead`). */
+export interface FoodLogEntry {
+  id: number
+  eaten_on: string
+  slot: MealSlot | null
+  recipe_id: number | null
+  meal_plan_id: number | null
+  name: string
+  servings: number | null
+  nutrition: Nutrients
+}
+
+/** What's left of each goal; negative = over, `null` = no goal (`Remaining`). */
+export type Remaining = NutritionGoals
+
+/** A day of the food log against the goals (`DaySummary`). */
+export interface DaySummary {
+  date: string
+  entries: FoodLogEntry[]
+  totals: Nutrients
+  goals: NutritionGoals
+  remaining: Remaining
+}
+
+/** Payload for logging food: a recipe, or a name with kcal (`FoodLogCreate`). */
+export interface NewFoodLogEntry {
+  eaten_on?: string | null
+  slot?: MealSlot | null
+  recipe_id?: number | null
+  servings?: number
+  name?: string | null
+  kcal?: number | null
+  protein_g?: number | null
+  carbs_g?: number | null
+  fat_g?: number | null
+}
+
+/** Log every meal of a plan day (replaces an earlier log of that day). */
+export const logMealPlanDay = (planId: number, day: number): Promise<DaySummary> =>
+  request(`/api/meal-plans/${planId}/days/${day}/log`, { method: 'POST' })
+
+/** The saved daily goals. */
+export const getGoals = (): Promise<NutritionGoals> => request('/api/tracking/goals')
+
+/** Save the daily goals (also the default for new plans). */
+export const saveGoals = (goals: NutritionGoals): Promise<NutritionGoals> =>
+  request('/api/tracking/goals', { method: 'PUT', body: JSON.stringify(goals) })
+
+/** A day of the food log. */
+export const getDay = (date: string): Promise<DaySummary> => request(`/api/tracking/days/${date}`)
+
+/** Log a recipe or a manual entry. */
+export const logFood = (entry: NewFoodLogEntry): Promise<FoodLogEntry> =>
+  request('/api/tracking/entries', { method: 'POST', body: JSON.stringify(entry) })
+
+/** Delete a food log entry. */
+export const deleteFoodLogEntry = (id: number): Promise<void> =>
+  request(`/api/tracking/entries/${id}`, { method: 'DELETE' })

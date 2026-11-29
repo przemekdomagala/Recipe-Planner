@@ -2,10 +2,12 @@
 
 from fastapi import APIRouter
 
-from app.api.routers import assistant, fridge, ingredients, recipes
+from app.api.routers import assistant, fridge, ingredients, meal_plans, recipes, tracking
 
 api_router = APIRouter(prefix="/api")
 api_router.include_router(ingredients.router)
 api_router.include_router(recipes.router)
 api_router.include_router(assistant.router)
 api_router.include_router(fridge.router)
+api_router.include_router(meal_plans.router)
+api_router.include_router(tracking.router)

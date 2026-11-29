@@ -9,8 +9,17 @@ from app import crud
 from app.api.deps import DbSession, EmbedderDep
 from app.core.exceptions import IngredientsNotFoundError
 from app.models import Recipe
-from app.schemas import RecipeCreate, RecipeRead, RecipeSearchRequest, RecipeSearchResponse
+from app.schemas import (
+    RecipeCreate,
+    RecipeNutritionRead,
+    RecipeRead,
+    RecipeSearchRequest,
+    RecipeSearchResponse,
+)
 from app.services.indexing import try_index_recipe
+from app.services.meal_plan import nutrients_out
+from app.services.nutrition import estimate_recipe
+from app.services.prep_time import estimate_prep_time
 from app.services.recipe_search import search_recipes
 
 router = APIRouter(prefix="/recipes", tags=["recipes"])
@@ -69,3 +78,29 @@ async def get_recipe(recipe_id: int, db: DbSession) -> Recipe:
     if recipe is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Recipe not found")
     return recipe
+
+
+@router.get("/{recipe_id}/nutrition", response_model=RecipeNutritionRead)
+async def get_recipe_nutrition(recipe_id: int, db: DbSession) -> RecipeNutritionRead:
+    """Estimated nutrition (total and per serving) and preparation time of a recipe.
+
+    Raises:
+        HTTPException: 404 if the recipe does not exist.
+    """
+    recipe = await crud.recipe.get_recipe(db, recipe_id)
+    if recipe is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Recipe not found")
+    nutrition = estimate_recipe(recipe)
+    prep = estimate_prep_time(recipe)
+    return RecipeNutritionRead(
+        recipe_id=recipe.id,
+        title=recipe.title,
+        servings=nutrition.servings,
+        per_serving=nutrients_out(nutrition.per_serving),
+        total=nutrients_out(nutrition.total),
+        coverage=nutrition.coverage,
+        unmatched_ingredients=list(nutrition.unmatched),
+        prep_minutes=prep.total_minutes,
+        active_minutes=prep.active_minutes,
+        prep_time_explicit=prep.explicit,
+    )
