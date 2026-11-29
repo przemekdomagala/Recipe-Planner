@@ -35,24 +35,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import crud
 from app.core.config import settings
 from app.core.exceptions import NoRecipesFitError
-from app.models import MealPlan, MealPlanEntry, Recipe
-from app.schemas import (
-    ExcludedRecipe,
-    MealPlanRead,
-    MealPlanRequest,
-    MealSlot,
-    NutritionGoals,
-    PlanDay,
-    PlannedMeal,
-    RecipeSearchRequest,
-)
-from app.schemas import Nutrients as NutrientsOut
-from app.schemas.meal_plan import MealSource
-from app.schemas.nutrition import SLOT_ORDER
+from app.models.meal_plan import MealPlan, MealPlanEntry
+from app.models.recipe import Recipe
+from app.schemas.fridge import ExcludedRecipe
+from app.schemas.meal_plan import MealPlanRead, MealPlanRequest, MealSource, PlanDay, PlannedMeal
+from app.schemas.nutrition import SLOT_ORDER, MealSlot, Nutrients, NutritionGoals
+from app.schemas.search import RecipeSearchRequest
 from app.services.dietary import DietaryConstraints
 from app.services.ingredient_text import find_ingredient
 from app.services.llm import ChatMessage, ChatModel, Embedder
-from app.services.nutrition import Nutrients, estimate_recipe, is_perishable, match_food, total
+from app.services.nutrition import estimate_recipe, is_perishable, match_food, meal_nutrition
 from app.services.prep_time import PrepTime, estimate_prep_time
 from app.services.recipe_search import search_recipes
 from app.services.shopping import PlannedRecipe, shopping_list
@@ -76,7 +68,15 @@ _GOOD_FIT: Final = 0.7
 
 
 def slot_fit(recipe: Recipe, slot: MealSlot) -> float:
-    """How well a recipe suits a meal slot (0-1), from its category and tags."""
+    """Rate how well a recipe suits a meal slot, from its category and tags.
+
+    Args:
+        recipe: The recipe.
+        slot: The meal of the day.
+
+    Returns:
+        The fit, from 0 (unsuitable) to 1 (ideal).
+    """
     category = (recipe.category or "").lower()
     breakfast = category == "breakfast" or bool(
         _BREAKFAST_TAGS.intersection(tag.lower() for tag in recipe.tags)
@@ -116,14 +116,27 @@ class PlanCandidate:
 
     @property
     def id(self) -> int:
-        """The recipe id."""
+        """Return the recipe id.
+
+        Returns:
+            The id of the candidate's recipe.
+        """
         return self.recipe.id
 
 
 def analyze(
     recipe: Recipe, request: MealPlanRequest, similarity: dict[MealSlot, float]
 ) -> PlanCandidate:
-    """Analyze a recipe (ingredients loaded) for the plan."""
+    """Analyze a recipe for the plan.
+
+    Args:
+        recipe: The recipe, with its ingredients loaded.
+        request: The plan request.
+        similarity: Retrieval similarity of the recipe per slot.
+
+    Returns:
+        The candidate with nutrition, prep time, perishables, use-up items and slot fit.
+    """
     names = [line.ingredient.name for line in recipe.ingredients]
     perishables = frozenset(
         food.name for name in names if is_perishable(name) and (food := match_food(name))
@@ -142,7 +155,15 @@ def analyze(
 
 
 def build_query(request: MealPlanRequest, slot: MealSlot) -> str:
-    """Retrieval query for one slot, phrased like a recipe overview chunk."""
+    """Build the retrieval query for one slot, phrased like a recipe overview chunk.
+
+    Args:
+        request: The plan request.
+        slot: The meal of the day.
+
+    Returns:
+        The query text.
+    """
     query = _SLOT_QUERY[slot]
     if request.diet:
         query = f"{request.diet.value.capitalize()} {query.lower()}"
@@ -180,14 +201,30 @@ _EPSILON: Final = 1e-6
 
 
 def portion_factor(kcal: float, goal_kcal: float | None) -> float:
-    """Servings multiplier bringing a day's kcal closest to the goal (0.5-2, in quarters)."""
+    """Find the servings multiplier bringing a day's kcal closest to the goal.
+
+    Args:
+        kcal: The day's kcal at one serving per meal.
+        goal_kcal: The daily kcal goal, if set.
+
+    Returns:
+        A multiplier from 0.5 to 2 in quarters (1 without a goal or kcal).
+    """
     if goal_kcal is None or kcal <= 0:
         return 1.0
     return min(_PORTIONS, key=lambda portion: abs(portion - goal_kcal / kcal))
 
 
 def _deviation(amount: Nutrients, goals: NutritionGoals) -> float:
-    """Mean relative distance of `amount` from the set goals (each capped at 1)."""
+    """Measure how far an amount is from the goals that are set.
+
+    Args:
+        amount: A day's nutrition.
+        goals: The daily goals.
+
+    Returns:
+        The mean relative distance (each capped at 1); 0 without goals.
+    """
     pairs = [
         (amount.kcal, goals.kcal),
         (amount.protein_g, goals.protein_g),
@@ -210,25 +247,53 @@ class _Planner:
 
     @property
     def cells(self) -> list[Cell]:
-        """Every (day, slot) of the plan, in order."""
+        """List every (day, slot) of the plan.
+
+        Returns:
+            The cells in order, day by day.
+        """
         return [(day, slot) for day in range(self.days) for slot in self.slots]
 
     def day_meals(self, grid: Grid, day: int) -> list[PlanCandidate]:
-        """The planned meals of one day."""
+        """List the planned meals of one day.
+
+        Args:
+            grid: The plan's meals by cell.
+            day: Day index, from 0.
+
+        Returns:
+            The day's meals in slot order.
+        """
         return [grid[(day, slot)] for slot in self.slots if (day, slot) in grid]
 
     def factor(self, grid: Grid, day: int) -> float:
-        """The portion multiplier of one day."""
+        """Compute the portion multiplier of one day.
+
+        Args:
+            grid: The plan's meals by cell.
+            day: Day index, from 0.
+
+        Returns:
+            The multiplier bringing the day closest to the kcal goal.
+        """
         kcal = sum(meal.per_serving.kcal for meal in self.day_meals(grid, day))
         return portion_factor(kcal, self.goals.kcal)
 
     def components(self, grid: Grid, draft: Grid) -> dict[str, float]:
-        """The objective's terms (lower is better, except the subtracted rewards)."""
+        """Compute the objective's terms.
+
+        Args:
+            grid: The plan's meals by cell.
+            draft: The model's draft, whose picks earn a bonus.
+
+        Returns:
+            Each term by name (lower is better; rewards are negative).
+        """
         cells = len(self.cells)
         nutrition = 0.0
         for day in range(self.days):
             meals = self.day_meals(grid, day)
-            day_total = total(meal.per_serving for meal in meals)
+            day_total = sum((meal.per_serving for meal in meals), Nutrients())
             nutrition += _deviation(day_total.scaled(self.factor(grid, day)), self.goals)
         meals = list(grid.values())
         # Per distinct recipe: cooking the same recipe again doesn't "share" its ingredients.
@@ -252,11 +317,28 @@ class _Planner:
         }
 
     def score(self, grid: Grid, draft: Grid) -> float:
-        """The weighted objective (lower is better)."""
+        """Compute the weighted objective.
+
+        Args:
+            grid: The plan's meals by cell.
+            draft: The model's draft, whose picks earn a bonus.
+
+        Returns:
+            The score (lower is better).
+        """
         return sum(_WEIGHTS[name] * value for name, value in self.components(grid, draft).items())
 
     def allows(self, grid: Grid, cell: Cell, candidate: PlanCandidate) -> bool:
-        """Whether `candidate` may go into `cell` (no repeat on a day, at most `max_repeats`)."""
+        """Check whether a candidate may go into a cell.
+
+        Args:
+            grid: The plan's meals by cell.
+            cell: The cell to fill.
+            candidate: The recipe to place.
+
+        Returns:
+            `True` unless it would repeat on that day or exceed `max_repeats`.
+        """
         others = {other: meal for other, meal in grid.items() if other != cell}
         if any(meal.id == candidate.id and day == cell[0] for (day, _), meal in others.items()):
             return False
@@ -265,7 +347,17 @@ class _Planner:
     def best_for(
         self, grid: Grid, draft: Grid, cell: Cell, pool: Sequence[PlanCandidate]
     ) -> tuple[PlanCandidate | None, float]:
-        """The allowed candidate scoring best in `cell`, and that score."""
+        """Find the allowed candidate scoring best in a cell.
+
+        Args:
+            grid: The plan's meals by cell.
+            draft: The model's draft.
+            cell: The cell to fill.
+            pool: Candidates to try.
+
+        Returns:
+            The best candidate (or `None` if none is allowed) and the plan's score with it.
+        """
         best: PlanCandidate | None = None
         best_score = float("inf")
         for candidate in pool:
@@ -277,7 +369,16 @@ class _Planner:
         return best, best_score
 
     def reason(self, before: Grid, after: Grid, draft: Grid) -> str:
-        """Why a swap helped: the term that improved the most."""
+        """Explain why a swap helped.
+
+        Args:
+            before: The plan before the swap.
+            after: The plan after the swap.
+            draft: The model's draft.
+
+        Returns:
+            A short reason naming the term that improved the most.
+        """
         old, new = self.components(before, draft), self.components(after, draft)
         gains = {name: _WEIGHTS[name] * (old[name] - new[name]) for name in _REASONS}
         return _REASONS[max(gains, key=lambda name: gains[name])]
@@ -319,7 +420,16 @@ _BASE_SCHEMA = _LLMPlan.model_json_schema()
 
 
 def reply_schema(candidates: int, days: int, slots: Sequence[MealSlot]) -> dict[str, Any]:
-    """JSON schema for the reply: valid days, slots and recipe numbers only."""
+    """Build the JSON schema for the model's draft.
+
+    Args:
+        candidates: Number of candidates in the prompt.
+        days: Days of the plan.
+        slots: Meals per day.
+
+    Returns:
+        The schema, allowing only valid days, slots and recipe numbers.
+    """
     schema = deepcopy(_BASE_SCHEMA)
     schema["properties"]["meals"]["maxItems"] = days * len(slots)
     schema["$defs"]["MealSlot"]["enum"] = [slot.value for slot in slots]
@@ -330,13 +440,17 @@ def reply_schema(candidates: int, days: int, slots: Sequence[MealSlot]) -> dict[
 
 
 def _format_goals(goals: NutritionGoals) -> str:
-    """Goals for the prompt, e.g. `2000 kcal, 50 g protein`."""
+    """Format the goals for the prompt, e.g. `2000 kcal, 50 g protein`.
+
+    Args:
+        goals: The daily goals.
+
+    Returns:
+        The goals that are set, or `none`.
+    """
+    macros = ((goals.protein_g, "protein"), (goals.carbs_g, "carbs"), (goals.fat_g, "fat"))
     parts = [f"{goals.kcal:.0f} kcal"] if goals.kcal else []
-    for value, label in ((goals.protein_g, "protein"), (goals.carbs_g, "carbs")):
-        if value is not None:
-            parts.append(f"{value:.0f} g {label}")
-    if goals.fat_g is not None:
-        parts.append(f"{goals.fat_g:.0f} g fat")
+    parts += [f"{value:.0f} g {label}" for value, label in macros if value is not None]
     return ", ".join(parts) or "none"
 
 
@@ -347,7 +461,18 @@ def build_messages(
     constraints: DietaryConstraints,
     candidates: Sequence[PlanCandidate],
 ) -> list[ChatMessage]:
-    """Assemble the system prompt and the plan's requirements with numbered candidates."""
+    """Assemble the system prompt and the plan's requirements with numbered candidates.
+
+    Args:
+        request: The plan request.
+        start: First day of the plan.
+        goals: The daily goals.
+        constraints: The request's restrictions (already applied to the candidates).
+        candidates: The candidates for the prompt, numbered from 1.
+
+    Returns:
+        The system and user messages.
+    """
     blocks = []
     for number, candidate in enumerate(candidates, start=1):
         recipe, n = candidate.recipe, candidate.per_serving
@@ -382,7 +507,15 @@ def build_messages(
 async def _ask_model(
     chat_model: ChatModel, messages: Sequence[ChatMessage], schema: dict[str, Any]
 ) -> _LLMPlan | None:
-    """Ask for a structured draft; `None` if the reply doesn't match the schema.
+    """Ask the model for a structured draft.
+
+    Args:
+        chat_model: The chat model.
+        messages: The prompt.
+        schema: JSON schema of the reply.
+
+    Returns:
+        The parsed draft, or `None` if it doesn't match the schema.
 
     Raises:
         LLMError: If the model can't be reached (unlike a bad reply, this isn't recoverable).
@@ -401,17 +534,39 @@ async def _ask_model(
 
 
 def _rank_key(slot: MealSlot) -> Callable[[PlanCandidate], float]:
-    """Sort key ranking candidates for one slot by fit and retrieval similarity."""
+    """Build a sort key ranking candidates for one slot.
+
+    Args:
+        slot: The meal of the day.
+
+    Returns:
+        A key giving the candidate's fit plus retrieval similarity for `slot`.
+    """
 
     def key(candidate: PlanCandidate) -> float:
-        """Fit plus similarity for `slot`."""
+        """Score a candidate for the slot.
+
+        Args:
+            candidate: The candidate.
+
+        Returns:
+            Its fit plus similarity for the slot.
+        """
         return candidate.fit[slot] + candidate.similarity.get(slot, 0.0)
 
     return key
 
 
 def _context(pool: Sequence[PlanCandidate], slots: Sequence[MealSlot]) -> list[PlanCandidate]:
-    """The candidates for the prompt: the best per slot, taken in turns."""
+    """Choose the candidates for the prompt: the best per slot, taken in turns.
+
+    Args:
+        pool: Every candidate that satisfies the hard constraints.
+        slots: Meals per day.
+
+    Returns:
+        At most `meal_plan_context_recipes` distinct candidates.
+    """
     rankings = [sorted(pool, key=_rank_key(slot), reverse=True) for slot in slots]
     chosen: dict[int, PlanCandidate] = {}
     limit = min(settings.meal_plan_context_recipes, len(pool))
@@ -425,14 +580,31 @@ def _context(pool: Sequence[PlanCandidate], slots: Sequence[MealSlot]) -> list[P
 
 
 def _label(cell: Cell) -> str:
-    """`Day 2 dinner`."""
+    """Name a cell for messages.
+
+    Args:
+        cell: `(day index, slot)`.
+
+    Returns:
+        E.g. `Day 2 dinner`.
+    """
     return f"Day {cell[0] + 1} {cell[1].value}"
 
 
 def _apply_draft(
     reply: _LLMPlan, planner: _Planner, context: Sequence[PlanCandidate], notes: list[str]
 ) -> Grid:
-    """The model's valid picks as a grid; rejected picks are explained in `notes`."""
+    """Turn the model's valid picks into a grid.
+
+    Args:
+        reply: The model's draft.
+        planner: The plan's shape and rules.
+        context: The candidates the draft's numbers refer to.
+        notes: Receives an explanation for every rejected pick.
+
+    Returns:
+        The accepted picks by cell.
+    """
     grid: Grid = {}
     for pick in reply.meals:
         cell = (pick.day - 1, pick.slot)
@@ -456,6 +628,12 @@ def _optimize(
     planner: _Planner, grid: Grid, draft: Grid, pool: Sequence[PlanCandidate]
 ) -> dict[Cell, str]:
     """Fill empty cells, then swap meals while the objective improves (in place).
+
+    Args:
+        planner: The plan's shape and rules.
+        grid: The plan to improve; updated in place.
+        draft: The model's draft.
+        pool: Every candidate that satisfies the hard constraints.
 
     Returns:
         The reason of the last change of every changed cell.
@@ -494,6 +672,16 @@ async def generate_meal_plan(
     today: date | None = None,
 ) -> MealPlan:
     """Generate, validate and save a meal plan.
+
+    Args:
+        db: Database session.
+        request: Days, meals, goals, restrictions and preferences of the plan.
+        embedder: Embedding model for retrieval.
+        chat_model: Chat model that drafts the plan.
+        today: First day when the request has no `start_date`; defaults to today.
+
+    Returns:
+        The saved plan, loaded for `plan_view`.
 
     Raises:
         NoRecipesFitError: If no retrieved recipe satisfies the restrictions.
@@ -615,26 +803,16 @@ async def generate_meal_plan(
 # --- Reading a saved plan ------------------------------------------------------------
 
 
-def nutrients_out(amount: Nutrients) -> NutrientsOut:
-    """The API representation, rounded."""
-    rounded = amount.rounded()
-    return NutrientsOut(
-        kcal=rounded.kcal,
-        protein_g=rounded.protein_g,
-        carbs_g=rounded.carbs_g,
-        fat_g=rounded.fat_g,
-    )
-
-
-def meal_nutrition(recipe: Recipe, servings: float) -> Nutrients:
-    """Estimated nutrition of `servings` of a recipe (ingredients loaded)."""
-    return estimate_recipe(recipe).per_serving.scaled(servings)
-
-
 def plan_view(plan: MealPlan) -> MealPlanRead:
-    """The API representation of a saved plan (meals, recipes and ingredients loaded).
+    """Build the API representation of a saved plan.
 
     Nutrition, the shopping list and the waste check are derived from the current recipes.
+
+    Args:
+        plan: The plan, with meals, recipes and ingredients loaded.
+
+    Returns:
+        The plan with per-day nutrition, shopping list and waste check.
     """
     request = MealPlanRequest.model_validate(plan.request)
     days: list[PlanDay] = []
@@ -657,18 +835,18 @@ def plan_view(plan: MealPlan) -> MealPlanRead:
                     thumbnail_url=recipe.thumbnail_url,
                     servings=entry.servings,
                     prep_minutes=estimate_prep_time(recipe).total_minutes,
-                    nutrition=nutrients_out(nutrition),
+                    nutrition=nutrition.rounded(),
                     source=source,
                 )
             )
-        day_total = total(amounts)
+        day_total = sum(amounts, Nutrients())
         day_totals.append(day_total)
         days.append(
             PlanDay(
                 day=day,
                 date=plan.start_date + timedelta(days=day - 1),
                 meals=meals,
-                totals=nutrients_out(day_total),
+                totals=day_total.rounded(),
             )
         )
 
@@ -703,7 +881,7 @@ def plan_view(plan: MealPlan) -> MealPlanRead:
         preferences=request.preferences,
         summary=plan.summary,
         plan=days,
-        daily_average=nutrients_out(total(day_totals).scaled(1 / plan.days)),
+        daily_average=sum(day_totals, Nutrients()).scaled(1 / plan.days).rounded(),
         shopping_list=shopping_list(cooked, have),
         single_use_perishables=single_use,
         adjustments=plan.adjustments,

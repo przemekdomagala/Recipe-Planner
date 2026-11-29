@@ -1,6 +1,6 @@
 """Unit tests for the rule-based ingredient substitutions."""
 
-from app.schemas import Allergen, Diet
+from app.schemas.common import Allergen, Diet
 from app.services.dietary import DietaryConstraints
 from app.services.substitutions import Swap, alternatives, plan_swaps, safe_substitute
 

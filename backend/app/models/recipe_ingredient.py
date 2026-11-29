@@ -9,6 +9,8 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
 
+# Type-only imports: the models reference each other, so importing them at runtime
+# would be circular. SQLAlchemy resolves the names from its registry instead.
 if TYPE_CHECKING:
     from app.models.ingredient import Ingredient
     from app.models.recipe import Recipe

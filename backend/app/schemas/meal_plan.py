@@ -5,13 +5,14 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-from app.schemas.fridge import Allergen, Diet, ExcludedRecipe, clean_ingredient_names
+from app.schemas.common import IngredientNames, OptionalText, Restrictions
+from app.schemas.fridge import ExcludedRecipe
 from app.schemas.nutrition import SLOT_ORDER, MealSlot, Nutrients, NutritionGoals
 
 MealSource = Literal["llm", "optimizer"]
 
 
-class MealPlanRequest(BaseModel):
+class MealPlanRequest(Restrictions):
     """What the plan must achieve and respect."""
 
     start_date: date | None = Field(default=None, description="First day; defaults to today")
@@ -25,13 +26,10 @@ class MealPlanRequest(BaseModel):
     max_prep_minutes: int | None = Field(
         default=None, ge=5, le=480, description="Longest acceptable time for one meal"
     )
-    allergens: list[Allergen] = Field(default_factory=list)
-    diet: Diet | None = None
-    avoid: list[str] = Field(default_factory=list, max_length=20, examples=[["mushroom"]])
-    preferences: str | None = Field(
+    preferences: OptionalText = Field(
         default=None, max_length=300, examples=["Mediterranean, lots of fish, nothing too spicy"]
     )
-    use_up: list[str] = Field(
+    use_up: IngredientNames = Field(
         default_factory=list,
         max_length=30,
         description="Ingredients already at home that the plan should use up",
@@ -43,26 +41,15 @@ class MealPlanRequest(BaseModel):
     @field_validator("slots")
     @classmethod
     def canonical_slots(cls, value: list[MealSlot]) -> list[MealSlot]:
-        """Drop duplicates and order the slots as they're eaten."""
+        """Drop duplicate slots and order them as they're eaten.
+
+        Args:
+            value: The requested slots.
+
+        Returns:
+            Each requested slot once, breakfast to dinner.
+        """
         return [slot for slot in SLOT_ORDER if slot in value]
-
-    @field_validator("avoid", "use_up")
-    @classmethod
-    def clean_names(cls, value: list[str]) -> list[str]:
-        """Normalize ingredient names, dropping blanks and duplicates."""
-        return clean_ingredient_names(value)
-
-    @field_validator("allergens")
-    @classmethod
-    def unique_allergens(cls, value: list[Allergen]) -> list[Allergen]:
-        """Drop duplicate allergens, keeping the original order."""
-        return list(dict.fromkeys(value))
-
-    @field_validator("preferences")
-    @classmethod
-    def blank_to_none(cls, value: str | None) -> str | None:
-        """Strip the preferences and treat blank ones as missing."""
-        return (value or "").strip() or None
 
 
 class PlannedMeal(BaseModel):

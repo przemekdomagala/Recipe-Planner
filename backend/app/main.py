@@ -16,7 +16,14 @@ from app.db.session import init_db
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Bootstrap the database and open the LLM clients for the app's lifetime."""
+    """Bootstrap the database and open the LLM clients for the app's lifetime.
+
+    Args:
+        app: The application; the clients are stored on `app.state`.
+
+    Yields:
+        Control to the running application; the clients are closed afterwards.
+    """
     await init_db()
     async with OllamaClient.for_chat() as chat, OllamaClient.for_embeddings() as embeddings:
         app.state.chat_client = chat
@@ -28,6 +35,9 @@ def create_app() -> FastAPI:
     """Build and configure the FastAPI application.
 
     Tests call this to get a fresh app whose dependencies can be overridden.
+
+    Returns:
+        The application with middleware, error handlers and routers installed.
     """
     app = FastAPI(title=settings.app_name, lifespan=lifespan)
     app.add_middleware(

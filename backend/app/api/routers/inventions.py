@@ -5,8 +5,9 @@ from fastapi import APIRouter, HTTPException, status
 from app import crud
 from app.api.deps import ChatModelDep, DbSession, EmbedderDep
 from app.core.exceptions import InventionFailedError, RecipeNotFoundError
-from app.models import Recipe
-from app.schemas import InventedRecipe, InventionRequest, InventionResponse, RecipeRead
+from app.models.recipe import Recipe
+from app.schemas.invention import InventedRecipe, InventionRequest, InventionResponse
+from app.schemas.recipe import RecipeRead
 from app.services.invention import invent_recipe, save_invention
 
 router = APIRouter(prefix="/inventions", tags=["inventions"])
@@ -21,8 +22,19 @@ async def invent(
     The model's recipe is checked against the allergens, diet and avoided ingredients; if
     it fails, the model is asked to repair it, then the substitution rules adapt it, then
     a retrieved recipe adapted by the rules is returned instead (see `strategy`).
-    Returns 404 for an unknown base recipe, 422 if no recipe could be made to fit, and
-    503 if the LLM backend is unavailable.
+
+    Args:
+        payload: Fridge contents, idea or base recipe, restrictions and servings.
+        db: Database session.
+        embedder: Embedding model for retrieval.
+        chat_model: Chat model that writes the recipe.
+
+    Returns:
+        The recipe with its nutrition, sources, substitutions and validation report.
+
+    Raises:
+        HTTPException: 404 for an unknown base recipe, 422 if no recipe could be made to fit.
+        LLMError: Mapped to 503 if the LLM backend is unavailable.
     """
     try:
         return await invent_recipe(db, payload, embedder, chat_model)
@@ -37,6 +49,14 @@ async def save(payload: InventedRecipe, db: DbSession, embedder: EmbedderDep) ->
     """Save an invented recipe to the knowledge base (`source="invented"`) and index it.
 
     Indexing is best effort, as for recipes created through `POST /api/recipes`.
+
+    Args:
+        payload: The invented recipe.
+        db: Database session.
+        embedder: Embedding model used to index the recipe.
+
+    Returns:
+        The saved recipe with its ingredients.
     """
     recipe_id = await save_invention(db, payload, embedder)
     recipe = await crud.recipe.get_recipe(db, recipe_id)

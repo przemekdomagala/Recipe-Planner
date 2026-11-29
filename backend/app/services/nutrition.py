@@ -13,55 +13,13 @@ also says which foods are perishable, which the meal planner uses to minimize wa
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Final
 
 from app.core.config import settings
-from app.models import Recipe
+from app.models.recipe import Recipe
+from app.schemas.nutrition import Nutrients
 from app.services.ingredient_text import Tokens, contains_phrase, tokenize
-
-
-@dataclass(frozen=True, slots=True)
-class Nutrients:
-    """Energy (kcal) and macronutrients (grams)."""
-
-    kcal: float = 0.0
-    protein_g: float = 0.0
-    carbs_g: float = 0.0
-    fat_g: float = 0.0
-
-    def __add__(self, other: Nutrients) -> Nutrients:
-        """Sum two amounts."""
-        return Nutrients(
-            self.kcal + other.kcal,
-            self.protein_g + other.protein_g,
-            self.carbs_g + other.carbs_g,
-            self.fat_g + other.fat_g,
-        )
-
-    def scaled(self, factor: float) -> Nutrients:
-        """These amounts multiplied by `factor`."""
-        return Nutrients(
-            self.kcal * factor, self.protein_g * factor, self.carbs_g * factor, self.fat_g * factor
-        )
-
-    def rounded(self) -> Nutrients:
-        """Whole kcal and macros to one decimal, for display."""
-        return Nutrients(
-            float(round(self.kcal)),
-            round(self.protein_g, 1),
-            round(self.carbs_g, 1),
-            round(self.fat_g, 1),
-        )
-
-
-def total(items: Iterable[Nutrients]) -> Nutrients:
-    """Sum of `items` (zero for none)."""
-    result = Nutrients()
-    for item in items:
-        result = result + item
-    return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,7 +46,21 @@ def _food(
     density: float = 1.0,
     perishable: bool = False,
 ) -> tuple[tuple[Tokens, ...], Food]:
-    """A lexicon entry matched by any of the comma-separated `names` (first one is its name)."""
+    """Build a lexicon entry, matched by any of the comma-separated `names`.
+
+    Args:
+        names: Comma-separated names; the first one is the entry's name.
+        kcal: Energy per 100 g.
+        protein: Protein per 100 g, in grams.
+        carbs: Carbohydrates per 100 g, in grams.
+        fat: Fat per 100 g, in grams.
+        piece: Weight of one piece in grams, if the food comes in pieces.
+        density: Grams per millilitre, to convert spoons and cups.
+        perishable: Whether it spoils within days once bought.
+
+    Returns:
+        The tokenized names and the food.
+    """
     phrases = tuple(tokens for part in names.split(",") if (tokens := tokenize(part)))
     label = names.split(",")[0].strip()
     return phrases, Food(label, Nutrients(kcal, protein, carbs, fat), piece, density, perishable)
@@ -429,13 +401,27 @@ _SHELF_STABLE: Final = frozenset({"dried", "dry", "ground", "frozen", "tinned", 
 
 
 def match_food(ingredient: str) -> Food | None:
-    """The lexicon entry for an ingredient name, if any."""
+    """Find the lexicon entry for an ingredient name (the longest matching phrase wins).
+
+    Args:
+        ingredient: An ingredient name.
+
+    Returns:
+        The food, or `None` if the lexicon doesn't know it.
+    """
     tokens = tokenize(ingredient)
     return next((food for phrase, food in _PHRASES if contains_phrase(tokens, phrase)), None)
 
 
 def is_perishable(ingredient: str) -> bool:
-    """Whether an ingredient spoils within days once bought (fresh produce, meat, dairy...)."""
+    """Check whether an ingredient spoils within days once bought (fresh produce, meat, dairy).
+
+    Args:
+        ingredient: An ingredient name.
+
+    Returns:
+        `True` for perishable foods, unless the name marks them shelf-stable ("dried").
+    """
     food = match_food(ingredient)
     if food is None or not food.perishable:
         return False
@@ -479,7 +465,16 @@ _OIL_ABSORBED: Final = 0.1
 
 
 def amount_in_grams(food: Food, quantity: float | None, unit: str | None) -> float:
-    """Convert a parsed measure (`2` + `tbsp`, `None` + `pinch`) to grams of `food`."""
+    """Convert a parsed measure (`2` + `tbsp`, `None` + `pinch`) to grams of a food.
+
+    Args:
+        food: The lexicon entry, for its density and piece weight.
+        quantity: The amount, if given.
+        unit: The unit or free-text measure, if any.
+
+    Returns:
+        The estimated weight in grams.
+    """
     words = _UNIT_WORD.findall((unit or "").lower().replace("fl oz", "floz"))
     count = quantity if quantity is not None else 1.0
     for word in words:
@@ -514,7 +509,11 @@ class RecipeNutrition:
 
     @property
     def per_serving(self) -> Nutrients:
-        """Nutrients of one serving."""
+        """Compute the nutrients of one serving.
+
+        Returns:
+            The total divided by the servings.
+        """
         return self.total.scaled(1 / self.servings)
 
 
@@ -524,7 +523,15 @@ _MAX_SERVINGS: Final = 10
 
 
 def estimate_servings(grams: float, kcal: float) -> int:
-    """Servings a recipe of this weight and energy makes (see `estimate_recipe`)."""
+    """Estimate how many servings a recipe of this weight and energy makes.
+
+    Args:
+        grams: The recipe's total weight.
+        kcal: Its total energy.
+
+    Returns:
+        1 to 10 servings (see `estimate_recipe`); the default without recognized amounts.
+    """
     if grams <= 0:
         return settings.default_recipe_servings
     servings = round(max(grams / _SERVING_MAX_G, kcal / _SERVING_MAX_KCAL))
@@ -532,11 +539,17 @@ def estimate_servings(grams: float, kcal: float) -> int:
 
 
 def estimate_recipe(recipe: Recipe) -> RecipeNutrition:
-    """Estimate a recipe's nutrition from its ingredient lines (ingredients must be loaded).
+    """Estimate a recipe's nutrition from its ingredient lines.
 
     TheMealDB doesn't say how many people a recipe serves, so it's estimated from the
     recipe's size: a serving is at most about 450 g or 700 kcal (with at least one and at
     most ten servings). Without recognized amounts, `default_recipe_servings` is assumed.
+
+    Args:
+        recipe: The recipe, with its ingredients loaded.
+
+    Returns:
+        The total, servings, lexicon coverage and unrecognized ingredients.
     """
     found: list[Nutrients] = []
     unmatched: list[str] = []
@@ -554,10 +567,23 @@ def estimate_recipe(recipe: Recipe) -> RecipeNutrition:
         found.append(food.per_100g.scaled(grams / 100))
     lines = len(recipe.ingredients)
     coverage = (lines - len(unmatched)) / lines if lines else 0.0
-    energy = total(found)
+    energy = sum(found, Nutrients())
     return RecipeNutrition(
         total=energy,
         servings=estimate_servings(grams_total, energy.kcal),
         coverage=round(coverage, 3),
         unmatched=tuple(unmatched),
     )
+
+
+def meal_nutrition(recipe: Recipe, servings: float) -> Nutrients:
+    """Estimate the nutrition of a number of servings of a recipe.
+
+    Args:
+        recipe: The recipe, with its ingredients loaded.
+        servings: Servings eaten.
+
+    Returns:
+        The estimated nutrients of those servings.
+    """
+    return estimate_recipe(recipe).per_serving.scaled(servings)

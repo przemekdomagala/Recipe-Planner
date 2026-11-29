@@ -75,7 +75,14 @@ def parse_measure(measure: str | None) -> tuple[float | None, str | None]:
 
 
 def _to_number(text: str) -> float:
-    """Convert `"1 1/2"`, `"3/4"` or `"0,5"` to a float."""
+    """Convert a quantity such as `"1 1/2"`, `"3/4"` or `"0,5"` to a number.
+
+    Args:
+        text: The quantity matched at the start of a measure.
+
+    Returns:
+        The value, rounded to 4 decimals (a zero denominator counts as 0).
+    """
     total = 0.0
     for part in text.split():
         if "/" in part:
@@ -87,7 +94,14 @@ def _to_number(text: str) -> float:
 
 
 def _clean(value: object) -> str | None:
-    """Return a stripped string, or `None` for missing/blank values."""
+    """Strip a field of a TheMealDB meal.
+
+    Args:
+        value: The raw field, which may be missing or not a string.
+
+    Returns:
+        The stripped string, or `None` for missing/blank values.
+    """
     if not isinstance(value, str):
         return None
     stripped = value.strip()
@@ -96,6 +110,9 @@ def _clean(value: object) -> str | None:
 
 def parse_meal(meal: dict[str, Any]) -> ExternalRecipe | None:
     """Convert one TheMealDB `meal` object into an `ExternalRecipe`.
+
+    Args:
+        meal: The meal as returned by the API.
 
     Returns:
         The recipe, or `None` if it lacks an id, a title or instructions.
@@ -151,7 +168,11 @@ class TheMealDBClient:
         self._semaphore = asyncio.Semaphore(concurrency)
 
     async def __aenter__(self) -> Self:
-        """Return the client itself."""
+        """Enter the client's context.
+
+        Returns:
+            The client itself.
+        """
         return self
 
     async def __aexit__(
@@ -160,11 +181,23 @@ class TheMealDBClient:
         exc: BaseException | None,
         traceback: TracebackType | None,
     ) -> None:
-        """Close the underlying HTTP client."""
+        """Close the underlying HTTP client.
+
+        Args:
+            exc_type: Type of the exception that ended the block, if any.
+            exc: The exception, if any.
+            traceback: Its traceback, if any.
+        """
         await self._http.aclose()
 
     async def search_by_first_letter(self, letter: str) -> list[ExternalRecipe]:
-        """Return all meals whose name starts with `letter`.
+        """Fetch all meals whose name starts with `letter`.
+
+        Args:
+            letter: A lowercase letter or digit.
+
+        Returns:
+            The complete meals; incomplete ones are skipped with a warning.
 
         Raises:
             RecipeSourceError: If the request fails or the payload is malformed.
@@ -187,7 +220,17 @@ class TheMealDBClient:
         return recipes
 
     async def fetch_all(self, letters: Iterable[str] = ALL_LETTERS) -> list[ExternalRecipe]:
-        """Fetch every meal whose name starts with one of `letters`, de-duplicated by id."""
+        """Fetch every meal whose name starts with one of `letters`.
+
+        Args:
+            letters: First letters to fetch, one request each.
+
+        Returns:
+            The recipes, de-duplicated and sorted by TheMealDB id.
+
+        Raises:
+            RecipeSourceError: If any request fails.
+        """
         batches = await asyncio.gather(*(self.search_by_first_letter(c) for c in letters))
         unique = {recipe.external_id: recipe for batch in batches for recipe in batch}
         return sorted(unique.values(), key=lambda recipe: int(recipe.external_id))

@@ -30,16 +30,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import crud
 from app.core.config import settings
-from app.models import Recipe
-from app.schemas import (
+from app.models.recipe import Recipe
+from app.schemas.common import normalize_ingredient_name
+from app.schemas.fridge import (
     Adaptation,
     ExcludedRecipe,
     FridgeRequest,
     FridgeResponse,
     FridgeSuggestion,
-    RecipeSearchHit,
-    normalize_ingredient_name,
 )
+from app.schemas.search import RecipeSearchHit
 from app.services.dietary import DietaryConstraints, Violation
 from app.services.ingredient_text import find_ingredient
 from app.services.llm import ChatMessage, ChatModel, Embedder
@@ -125,7 +125,15 @@ _BASE_SCHEMA = _LLMReply.model_json_schema()
 
 
 def reply_schema(candidates: int, max_suggestions: int) -> dict[str, Any]:
-    """JSON schema for the reply: valid recipe numbers only, at most `max_suggestions`."""
+    """Build the JSON schema for the model's reply.
+
+    Args:
+        candidates: Number of candidates in the prompt.
+        max_suggestions: Maximum number of picks.
+
+    Returns:
+        The schema, allowing only valid recipe numbers and at most `max_suggestions` picks.
+    """
     schema = deepcopy(_BASE_SCHEMA)
     schema["properties"]["suggestions"]["maxItems"] = max_suggestions
     schema["$defs"]["_LLMPick"]["properties"]["recipe"]["enum"] = list(range(1, candidates + 1))
@@ -153,7 +161,11 @@ class Candidate:
 
     @property
     def score(self) -> float:
-        """Deterministic rank: coverage and similarity, minus a penalty per conflict."""
+        """Rank the candidate deterministically.
+
+        Returns:
+            Weighted coverage plus similarity, minus a penalty per conflict.
+        """
         return (
             _COVERAGE_WEIGHT * self.coverage.share
             + _SIMILARITY_WEIGHT * max(self.hit.score, 0.0)
@@ -174,19 +186,38 @@ class _Kitchen:
     """The user's fridge, staples and restrictions; analyzes ingredient lists against them."""
 
     def __init__(self, request: FridgeRequest) -> None:
-        """Capture the fridge contents and restrictions of `request`."""
+        """Capture the fridge contents and restrictions of a request.
+
+        Args:
+            request: The fridge request.
+        """
         self.fridge = request.ingredients
         self.constraints = DietaryConstraints.from_request(request)
         self._staples = PANTRY_STAPLES if request.assume_staples else frozenset()
 
     def has(self, ingredient: str) -> bool:
-        """Whether the user has `ingredient` (in the fridge or as a staple)."""
+        """Check whether the user has an ingredient (in the fridge or as a staple).
+
+        Args:
+            ingredient: An ingredient name.
+
+        Returns:
+            `True` if it is available.
+        """
         if normalize_ingredient_name(ingredient) in self._staples:
             return True
         return find_ingredient(self.fridge, ingredient) is not None
 
     def coverage(self, ingredients: Sequence[str]) -> _Coverage:
-        """Split ingredients into used and missing; staples don't count toward the share."""
+        """Split ingredients into used and missing.
+
+        Args:
+            ingredients: A recipe's ingredient names.
+
+        Returns:
+            The used and missing ingredients and the share available; staples don't count
+            toward the share.
+        """
         used = [name for name in ingredients if self.has(name)]
         missing = [name for name in ingredients if not self.has(name)]
         counted = [
@@ -196,7 +227,15 @@ class _Kitchen:
         return _Coverage(used=used, missing=missing, share=round(share, 3))
 
     def analyze(self, recipe: Recipe, hit: RecipeSearchHit) -> Candidate:
-        """Analyze a retrieved recipe (ingredients loaded)."""
+        """Analyze a retrieved recipe against the fridge and the restrictions.
+
+        Args:
+            recipe: The recipe, with its ingredients loaded.
+            hit: Its search hit.
+
+        Returns:
+            The candidate with its coverage and conflicts.
+        """
         names = [item.ingredient.name for item in recipe.ingredients]
         return Candidate(
             recipe=recipe,
@@ -211,6 +250,13 @@ class _Kitchen:
 
         An adaptation is discarded if it replaces an ingredient the recipe doesn't have
         (hallucinated) or if its substitute breaks the restrictions.
+
+        Args:
+            candidate: The recipe the model picked.
+            proposed: The adaptations it proposed.
+
+        Returns:
+            The kept adaptations with the adapted recipe's coverage and remaining conflicts.
         """
         ingredients = list(candidate.ingredients)
         kept: list[Adaptation] = []
@@ -241,15 +287,28 @@ class _Kitchen:
 
 
 def _clean(value: str | None) -> str | None:
-    """Normalize an ingredient name from the model; blank means none."""
+    """Normalize an ingredient name from the model.
+
+    Args:
+        value: The name as the model wrote it.
+
+    Returns:
+        The normalized, length-capped name, or `None` if blank.
+    """
     return normalize_ingredient_name(value or "")[:_MAX_NAME_CHARS] or None
 
 
 def build_queries(request: FridgeRequest) -> list[str]:
-    """Retrieval queries: the fridge phrased like a recipe overview chunk, then the wish.
+    """Build the retrieval queries: the fridge phrased like a recipe overview chunk, then the wish.
 
     The wish gets its own query (fused with the first) because mixing it into the
     ingredient list blurs both in a single embedding.
+
+    Args:
+        request: The fridge request.
+
+    Returns:
+        One or two query texts.
     """
     diet = f"{request.diet.value.capitalize()} recipe" if request.diet else "Recipe"
     queries = [f"{diet} with ingredients: {', '.join(request.ingredients)}"]
@@ -261,7 +320,16 @@ def build_queries(request: FridgeRequest) -> list[str]:
 def build_messages(
     request: FridgeRequest, constraints: DietaryConstraints, candidates: Sequence[Candidate]
 ) -> list[ChatMessage]:
-    """Assemble the system prompt and the fridge, restrictions and numbered candidates."""
+    """Assemble the system prompt and the fridge, restrictions and numbered candidates.
+
+    Args:
+        request: The fridge request.
+        constraints: Its restrictions.
+        candidates: The candidates for the prompt, numbered from 1.
+
+    Returns:
+        The system and user messages.
+    """
     blocks = []
     for number, candidate in enumerate(candidates, start=1):
         recipe = candidate.recipe
@@ -290,7 +358,15 @@ def build_messages(
 async def _ask_model(
     chat_model: ChatModel, messages: Sequence[ChatMessage], schema: dict[str, Any]
 ) -> _LLMReply | None:
-    """Ask for structured picks; `None` if the reply doesn't match the schema.
+    """Ask the model for structured picks.
+
+    Args:
+        chat_model: The chat model.
+        messages: The prompt.
+        schema: JSON schema of the reply.
+
+    Returns:
+        The parsed reply, or `None` if it doesn't match the schema.
 
     Raises:
         LLMError: If the model can't be reached (unlike a bad reply, this isn't recoverable).
@@ -311,7 +387,18 @@ def _suggestion(
     adaptations: list[Adaptation],
     coverage: _Coverage,
 ) -> FridgeSuggestion:
-    """Build the API representation of a suggestion."""
+    """Build the API representation of a suggestion.
+
+    Args:
+        rank: Position in the result, from 1.
+        candidate: The suggested recipe.
+        reason: Why it fits, if the model said so.
+        adaptations: The changes to make to the recipe.
+        coverage: The (adapted) recipe's coverage of the fridge.
+
+    Returns:
+        The suggestion.
+    """
     recipe = candidate.recipe
     return FridgeSuggestion(
         rank=rank,
@@ -335,6 +422,15 @@ async def suggest_recipes(
     """Suggest recipes for the fridge contents that satisfy every restriction.
 
     The chat model isn't called when no candidate survives retrieval and pre-filtering.
+
+    Args:
+        db: Database session.
+        request: Fridge contents, restrictions and preferences.
+        embedder: Embedding model for retrieval.
+        chat_model: Chat model that ranks and adapts the candidates.
+
+    Returns:
+        The suggestions and the recipes excluded for the restrictions.
 
     Raises:
         LLMError: If embedding fails or the chat model is unavailable.

@@ -1,9 +1,14 @@
 """Schemas for nutrition estimates, nutrition goals and daily macro tracking."""
 
+from __future__ import annotations
+
+from dataclasses import dataclass
 from datetime import date
 from enum import StrEnum
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, model_validator
+
+from app.schemas.common import OptionalText
 
 
 class MealSlot(StrEnum):
@@ -17,13 +22,60 @@ class MealSlot(StrEnum):
 SLOT_ORDER = list(MealSlot)
 
 
-class Nutrients(BaseModel):
-    """Energy and macronutrients (estimates)."""
+@dataclass(frozen=True, slots=True)
+class Nutrients:
+    """Energy (kcal) and macronutrients (grams), as estimated or logged.
 
-    kcal: float
-    protein_g: float
-    carbs_g: float
-    fat_g: float
+    A plain dataclass rather than a pydantic model: the meal planner adds and scales these
+    in its inner loop, and pydantic still validates and serializes it in responses.
+    """
+
+    kcal: float = 0.0
+    protein_g: float = 0.0
+    carbs_g: float = 0.0
+    fat_g: float = 0.0
+
+    def __add__(self, other: Nutrients) -> Nutrients:
+        """Sum two amounts, so `sum(amounts, Nutrients())` gives a total.
+
+        Args:
+            other: The amount to add.
+
+        Returns:
+            The element-wise sum.
+        """
+        return Nutrients(
+            self.kcal + other.kcal,
+            self.protein_g + other.protein_g,
+            self.carbs_g + other.carbs_g,
+            self.fat_g + other.fat_g,
+        )
+
+    def scaled(self, factor: float) -> Nutrients:
+        """Multiply every value by `factor`.
+
+        Args:
+            factor: Multiplier, e.g. a number of servings.
+
+        Returns:
+            The scaled amount.
+        """
+        return Nutrients(
+            self.kcal * factor, self.protein_g * factor, self.carbs_g * factor, self.fat_g * factor
+        )
+
+    def rounded(self) -> Nutrients:
+        """Round for display and storage.
+
+        Returns:
+            The amount with whole kcal and macros to one decimal.
+        """
+        return Nutrients(
+            float(round(self.kcal)),
+            round(self.protein_g, 1),
+            round(self.carbs_g, 1),
+            round(self.fat_g, 1),
+        )
 
 
 class NutritionGoals(BaseModel):
@@ -33,11 +85,6 @@ class NutritionGoals(BaseModel):
     protein_g: float | None = Field(default=None, ge=0, le=500)
     carbs_g: float | None = Field(default=None, ge=0, le=1000)
     fat_g: float | None = Field(default=None, ge=0, le=400)
-
-    @property
-    def is_empty(self) -> bool:
-        """Whether no target is set."""
-        return all(value is None for value in self.model_dump().values())
 
 
 # EU reference intakes for an average adult (Regulation 1169/2011, Annex XIII).
@@ -70,21 +117,23 @@ class FoodLogCreate(BaseModel):
     slot: MealSlot | None = None
     recipe_id: int | None = None
     servings: float = Field(default=1, gt=0, le=10, description="Servings of the recipe eaten")
-    name: str | None = Field(default=None, max_length=200, description="For manual entries")
+    name: OptionalText = Field(default=None, max_length=200, description="For manual entries")
     kcal: float | None = Field(default=None, ge=0, le=10000)
     protein_g: float | None = Field(default=None, ge=0, le=1000)
     carbs_g: float | None = Field(default=None, ge=0, le=2000)
     fat_g: float | None = Field(default=None, ge=0, le=1000)
 
-    @field_validator("name")
-    @classmethod
-    def blank_name_to_none(cls, value: str | None) -> str | None:
-        """Strip the name and treat a blank one as missing."""
-        return (value or "").strip() or None
-
     @model_validator(mode="after")
-    def recipe_or_manual(self) -> "FoodLogCreate":
-        """Require either a recipe or a named manual entry with its energy, not both."""
+    def recipe_or_manual(self) -> FoodLogCreate:
+        """Require either a recipe or a named manual entry with its energy, not both.
+
+        Returns:
+            The validated entry.
+
+        Raises:
+            ValueError: If a recipe comes with nutrition values, or a manual entry lacks
+                its name or kcal.
+        """
         manual = [self.kcal, self.protein_g, self.carbs_g, self.fat_g]
         if self.recipe_id is not None:
             if any(value is not None for value in manual):

@@ -5,8 +5,8 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Final
 
-from app.models import Recipe
-from app.schemas import ShoppingItem
+from app.models.recipe import Recipe
+from app.schemas.meal_plan import ShoppingItem
 from app.services.ingredient_text import find_ingredient
 from app.services.nutrition import is_perishable
 
@@ -27,7 +27,15 @@ class PlannedRecipe:
 
 
 def _normalize(quantity: float, unit: str | None) -> tuple[float, str]:
-    """Express metric amounts in g or ml so they can be summed; keep other units."""
+    """Express metric amounts in g or ml so they can be summed; keep other units.
+
+    Args:
+        quantity: The amount.
+        unit: Its unit as written, if any.
+
+    Returns:
+        `(quantity, unit)` with the unit lowercased, in g/ml when it is metric.
+    """
     word = (unit or "").strip().lower().rstrip(".")
     singular = word[:-1] if word.endswith("s") and len(word) > 3 else word
     for key in (word, singular):
@@ -39,13 +47,29 @@ def _normalize(quantity: float, unit: str | None) -> tuple[float, str]:
 
 
 def _format(quantity: float, unit: str) -> str:
-    """A readable amount: `450 g`, `1.5 cup`, `3`."""
+    """Render a readable amount: `450 g`, `1.5 cup`, `3`.
+
+    Args:
+        quantity: The amount.
+        unit: Its unit (may be empty).
+
+    Returns:
+        The amount, whole from 10 on and to one decimal below.
+    """
     number = f"{round(quantity):d}" if quantity >= 10 else f"{round(quantity, 1):g}"
     return f"{number} {unit}".strip()
 
 
 def shopping_list(meals: Sequence[PlannedRecipe], have: Iterable[str]) -> list[ShoppingItem]:
-    """Every ingredient of the planned meals with summed amounts, perishables first."""
+    """List every ingredient of the planned meals with summed amounts.
+
+    Args:
+        meals: The recipes cooked for the plan, with their scale.
+        have: Ingredients already at home.
+
+    Returns:
+        The items: what's to buy first, perishables first, then by name.
+    """
     have = list(have)
     amounts: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     unquantified: dict[str, list[str]] = defaultdict(list)

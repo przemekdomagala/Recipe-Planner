@@ -17,7 +17,14 @@ Tokens = tuple[str, ...]
 
 
 def _singular(word: str) -> str:
-    """Naive English singular: good enough to match "tomatoes"/"tomato" or "berries"/"berry"."""
+    """Turn an English word into a naive singular ("tomatoes" -> "tomato", "berries" -> "berry").
+
+    Args:
+        word: A lowercase word.
+
+    Returns:
+        The singular form; words of up to 3 letters are kept as they are.
+    """
     if len(word) <= 3:
         return word
     if word.endswith("ies"):
@@ -30,13 +37,28 @@ def _singular(word: str) -> str:
 
 
 def tokenize(text: str) -> Tokens:
-    """Split text into accent-free, lowercase, singular word tokens (single letters dropped)."""
+    """Split text into accent-free, lowercase, singular word tokens.
+
+    Args:
+        text: Free text, e.g. an ingredient name.
+
+    Returns:
+        The tokens, without single letters.
+    """
     ascii_text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
     return tuple(_singular(word) for word in _WORD.findall(ascii_text.lower()) if len(word) > 1)
 
 
 def contains_phrase(tokens: Sequence[str], phrase: Sequence[str]) -> bool:
-    """Whether `phrase` occurs in `tokens` as a contiguous run (an empty phrase never does)."""
+    """Check whether `phrase` occurs in `tokens` as a contiguous run.
+
+    Args:
+        tokens: Tokens to search.
+        phrase: Tokens to find; an empty phrase never matches.
+
+    Returns:
+        `True` if the phrase occurs.
+    """
     size = len(phrase)
     if size == 0:
         return False
@@ -44,15 +66,39 @@ def contains_phrase(tokens: Sequence[str], phrase: Sequence[str]) -> bool:
 
 
 def mentions(name: str, phrase: str) -> bool:
-    """Whether the ingredient `name` contains `phrase`, e.g. "Chicken Breast" and "chicken"."""
+    """Check whether an ingredient name contains a phrase, e.g. "Chicken Breast" and "chicken".
+
+    Args:
+        name: Ingredient name.
+        phrase: Phrase to look for.
+
+    Returns:
+        `True` if the phrase's tokens occur in the name.
+    """
     return contains_phrase(tokenize(name), tokenize(phrase))
 
 
 def same_ingredient(first: str, second: str) -> bool:
-    """Loose equivalence: either name contains the other ("chicken" ~ "chicken thighs")."""
+    """Check loose equivalence: either name contains the other ("chicken" ~ "chicken thighs").
+
+    Args:
+        first: One ingredient name.
+        second: The other ingredient name.
+
+    Returns:
+        `True` if they name the same ingredient.
+    """
     return mentions(first, second) or mentions(second, first)
 
 
 def find_ingredient(names: Iterable[str], wanted: str) -> str | None:
-    """Return the first of `names` that is the same ingredient as `wanted`, if any."""
+    """Find the first name that is the same ingredient as `wanted`.
+
+    Args:
+        names: Ingredient names to search.
+        wanted: The ingredient to find.
+
+    Returns:
+        The matching name as written in `names`, or `None`.
+    """
     return next((name for name in names if same_ingredient(name, wanted)), None)

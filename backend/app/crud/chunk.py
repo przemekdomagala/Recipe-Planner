@@ -9,8 +9,9 @@ from sqlalchemy import ColumnElement, String, cast, func, literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import contains_eager
 
-from app.models import Recipe, RecipeChunk
-from app.schemas import RecipeSearchFilters
+from app.models.recipe import Recipe
+from app.models.recipe_chunk import RecipeChunk
+from app.schemas.search import RecipeSearchFilters
 
 
 @dataclass(frozen=True, slots=True)
@@ -22,7 +23,14 @@ class ScoredChunk:
 
 
 def _filter_clauses(filters: RecipeSearchFilters | None) -> list[ColumnElement[bool]]:
-    """Case-insensitive metadata filters on the chunk's recipe."""
+    """Build case-insensitive metadata filters on the chunk's recipe.
+
+    Args:
+        filters: The requested filters, if any.
+
+    Returns:
+        SQL conditions to apply; empty without filters.
+    """
     clauses: list[ColumnElement[bool]] = []
     if filters and filters.category:
         clauses.append(func.lower(Recipe.category) == filters.category.lower())
@@ -38,7 +46,7 @@ async def nearest_chunks(
     k: int,
     filters: RecipeSearchFilters | None = None,
 ) -> list[ScoredChunk]:
-    """Return the `k` chunks most similar to `query_vector`, best first.
+    """Find the `k` chunks most similar to `query_vector`.
 
     On PostgreSQL this is a pgvector cosine-distance query (served by the HNSW index). On
     other databases (the SQLite test suite) similarities are computed in Python with numpy,
@@ -49,6 +57,9 @@ async def nearest_chunks(
         query_vector: The embedded query.
         k: Maximum number of chunks to return.
         filters: Optional recipe metadata filters.
+
+    Returns:
+        The chunks (with their recipes loaded) and their cosine similarity, best first.
     """
     base = (
         select(RecipeChunk)

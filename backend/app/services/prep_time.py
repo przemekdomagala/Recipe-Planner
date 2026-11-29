@@ -10,7 +10,7 @@ import re
 from dataclasses import dataclass
 from typing import Final
 
-from app.models import Recipe
+from app.models.recipe import Recipe
 
 _NUMBER = r"\d+(?:[.,]\d+)?(?:\s*½|\s*1/2)?|½|\bhalf an?\b|\ban?\b"
 _DURATION: Final = re.compile(
@@ -41,7 +41,15 @@ class PrepTime:
 
 
 def _to_minutes(value: str, unit: str) -> float:
-    """Convert one number ("1½", "an", "half an") in `unit` to minutes."""
+    """Convert one number ("1½", "an", "half an") in `unit` to minutes.
+
+    Args:
+        value: The number as written.
+        unit: `hour(s)`, `hr(s)`, `h`, `minute(s)` or `min(s)`.
+
+    Returns:
+        The duration in minutes.
+    """
     text = value.strip().lower()
     if text.startswith("half"):
         amount = 0.5
@@ -55,7 +63,14 @@ def _to_minutes(value: str, unit: str) -> float:
 
 
 def mentioned_minutes(instructions: str) -> float | None:
-    """The sum of the durations mentioned in `instructions`, or `None` if there are none."""
+    """Add up the durations mentioned in the instructions (ranges count with their maximum).
+
+    Args:
+        instructions: The recipe's method.
+
+    Returns:
+        The total in minutes, or `None` if no duration is mentioned.
+    """
     found: list[float] = []
     for match in _DURATION.finditer(instructions):
         value = match["high"] or match["low"]
@@ -67,12 +82,26 @@ def mentioned_minutes(instructions: str) -> float | None:
 
 
 def _round_up_to_five(minutes: float) -> int:
-    """Round up to the next multiple of 5 minutes."""
+    """Round up to the next multiple of 5 minutes.
+
+    Args:
+        minutes: A duration.
+
+    Returns:
+        The rounded duration.
+    """
     return int(-(-minutes // 5) * 5)
 
 
 def estimate_prep_time(recipe: Recipe) -> PrepTime:
-    """Estimate how long `recipe` takes (ingredients must be loaded)."""
+    """Estimate how long a recipe takes from start to plate.
+
+    Args:
+        recipe: The recipe, with its ingredients loaded.
+
+    Returns:
+        The total and hands-on minutes, and whether the instructions state durations.
+    """
     active = min(
         _BASE_ACTIVE_MINUTES + _MINUTES_PER_INGREDIENT * len(recipe.ingredients),
         _MAX_ACTIVE_MINUTES,

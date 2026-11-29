@@ -1,26 +1,16 @@
 """Ingredient request/response schemas."""
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from typing import Annotated
 
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
-def normalize_ingredient_name(name: str) -> str:
-    """Collapse whitespace and lowercase, so "Tomato " and "tomato" are the same name."""
-    return " ".join(name.split()).lower()
+from app.schemas.common import Text, normalize_ingredient_name
 
 
 class IngredientCreate(BaseModel):
-    """Payload for creating an ingredient."""
+    """Payload for creating an ingredient; the name is stored normalized."""
 
-    name: str = Field(min_length=1, max_length=120)
-
-    @field_validator("name")
-    @classmethod
-    def normalize_name(cls, value: str) -> str:
-        """Trim and lowercase so "Tomato " and "tomato" can't coexist."""
-        normalized = normalize_ingredient_name(value)
-        if not normalized:
-            raise ValueError("name must not be blank")
-        return normalized
+    name: Annotated[Text, AfterValidator(normalize_ingredient_name)] = Field(max_length=120)
 
 
 class IngredientRead(BaseModel):

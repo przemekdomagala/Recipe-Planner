@@ -34,11 +34,17 @@ class OllamaStatus(BaseModel):
 
 
 def _with_default_tag(model: str) -> str:
-    """Canonical model name for comparisons.
+    """Canonicalize a model name for comparisons.
 
     An untagged name means `<name>:latest`, and the `-cloud` suffix (used to reach cloud
     models through a signed-in local Ollama) names the same model as the direct cloud API's
     `gemma4:31b`.
+
+    Args:
+        model: A model tag as configured or listed by Ollama.
+
+    Returns:
+        The tagged name without the `-cloud` suffix.
     """
     tagged = model if ":" in model else f"{model}:latest"
     return tagged.removesuffix("-cloud")
@@ -86,8 +92,8 @@ class OllamaClient:
             batch_size: Maximum number of texts per `/api/embed` request.
             transport: Optional custom transport (used by tests).
         """
-        self._chat_model = chat_model
-        self._embedding_model = embedding_model
+        self.chat_model = chat_model
+        self.embedding_model = embedding_model
         self._embedding_dim = embedding_dim
         self._temperature = temperature
         self._think = think
@@ -104,17 +110,40 @@ class OllamaClient:
 
     @classmethod
     def for_chat(cls, config: Settings = settings) -> Self:
-        """Build the client used for answer generation (`ollama_*` settings)."""
+        """Build the client used for answer generation (`ollama_*` settings).
+
+        Args:
+            config: Settings to read; defaults to the process settings.
+
+        Returns:
+            A new client.
+        """
         return cls._from_settings(config, config.ollama_base_url, config.ollama_api_key)
 
     @classmethod
     def for_embeddings(cls, config: Settings = settings) -> Self:
-        """Build the client used for embeddings (`embedding_*` settings, else `ollama_*`)."""
+        """Build the client used for embeddings (`embedding_*` settings, else `ollama_*`).
+
+        Args:
+            config: Settings to read; defaults to the process settings.
+
+        Returns:
+            A new client.
+        """
         return cls._from_settings(config, config.embedding_server_url, config.embedding_server_key)
 
     @classmethod
     def _from_settings(cls, config: Settings, base_url: str, api_key: SecretStr | None) -> Self:
-        """Build a client for `base_url` with every other option taken from `config`."""
+        """Build a client for one server with every other option taken from `config`.
+
+        Args:
+            config: Settings with the models and generation options.
+            base_url: URL of the Ollama server.
+            api_key: Its API key, if any.
+
+        Returns:
+            A new client.
+        """
         return cls(
             base_url=base_url,
             api_key=api_key.get_secret_value() if api_key else None,
@@ -132,21 +161,19 @@ class OllamaClient:
 
     @property
     def base_url(self) -> str:
-        """URL of the Ollama server."""
+        """Return the URL of the Ollama server.
+
+        Returns:
+            The base URL the client sends requests to.
+        """
         return str(self._http.base_url)
 
-    @property
-    def chat_model(self) -> str:
-        """Chat model tag."""
-        return self._chat_model
-
-    @property
-    def embedding_model(self) -> str:
-        """Embedding model tag."""
-        return self._embedding_model
-
     async def __aenter__(self) -> Self:
-        """Return the client itself."""
+        """Enter the client's context.
+
+        Returns:
+            The client itself.
+        """
         return self
 
     async def __aexit__(
@@ -155,7 +182,13 @@ class OllamaClient:
         exc: BaseException | None,
         traceback: TracebackType | None,
     ) -> None:
-        """Close the underlying HTTP client."""
+        """Close the underlying HTTP client.
+
+        Args:
+            exc_type: Type of the exception that ended the block, if any.
+            exc: The exception, if any.
+            traceback: Its traceback, if any.
+        """
         await self.aclose()
 
     async def aclose(self) -> None:
@@ -169,12 +202,15 @@ class OllamaClient:
         json_schema: Mapping[str, Any] | None = None,
         max_tokens: int | None = None,
     ) -> str:
-        """Return the model's (non-streamed) reply to `messages`.
+        """Ask the chat model for a (non-streamed) reply.
 
         Args:
             messages: The conversation so far.
             json_schema: JSON schema sent as Ollama's `format` (structured outputs).
             max_tokens: Overrides the client's `max_tokens` for this call.
+
+        Returns:
+            The reply text, stripped.
 
         Raises:
             LLMUnavailableError: Ollama can't be reached or timed out.
@@ -186,7 +222,7 @@ class OllamaClient:
         if token_cap is not None:
             options["num_predict"] = token_cap
         payload: dict[str, Any] = {
-            "model": self._chat_model,
+            "model": self.chat_model,
             "messages": [{"role": m.role, "content": m.content} for m in messages],
             "stream": False,
             "think": self._think,
@@ -194,7 +230,7 @@ class OllamaClient:
         }
         if json_schema is not None:
             payload["format"] = dict(json_schema)
-        body = await self._post("/api/chat", payload, model=self._chat_model)
+        body = await self._post("/api/chat", payload, model=self.chat_model)
         try:
             content = body["message"]["content"]
         except (KeyError, TypeError) as exc:
@@ -204,7 +240,17 @@ class OllamaClient:
         return content.strip()
 
     async def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
-        """Embed documents in batches of `batch_size`, prefixing each with `document_prefix`."""
+        """Embed documents in batches, prefixing each with `document_prefix`.
+
+        Args:
+            texts: Texts to store and search.
+
+        Returns:
+            One vector per text, in order.
+
+        Raises:
+            LLMError: If Ollama fails or returns vectors of the wrong count or size.
+        """
         vectors: list[list[float]] = []
         for start in range(0, len(texts), self._batch_size):
             batch = texts[start : start + self._batch_size]
@@ -212,12 +258,26 @@ class OllamaClient:
         return vectors
 
     async def embed_query(self, text: str) -> list[float]:
-        """Embed a single query, prefixed with `query_prefix`."""
+        """Embed a search query, prefixed with `query_prefix`.
+
+        Args:
+            text: The query.
+
+        Returns:
+            Its vector.
+
+        Raises:
+            LLMError: If Ollama fails or returns a vector of the wrong size.
+        """
         (vector,) = await self._embed([self._query_prefix + text])
         return vector
 
     async def status(self) -> OllamaStatus:
-        """Check whether Ollama is reachable and the configured models are installed."""
+        """Check whether Ollama is reachable and the configured models are installed.
+
+        Returns:
+            The server's reachability and the availability of both models.
+        """
         installed: set[str] = set()
         reachable = True
         try:
@@ -229,20 +289,30 @@ class OllamaClient:
         return OllamaStatus(
             base_url=self.base_url,
             reachable=reachable,
-            chat_model=self._chat_model,
-            chat_model_available=_with_default_tag(self._chat_model) in installed,
-            embedding_model=self._embedding_model,
-            embedding_model_available=_with_default_tag(self._embedding_model) in installed,
+            chat_model=self.chat_model,
+            chat_model_available=_with_default_tag(self.chat_model) in installed,
+            embedding_model=self.embedding_model,
+            embedding_model_available=_with_default_tag(self.embedding_model) in installed,
         )
 
     async def _embed(self, inputs: list[str]) -> list[list[float]]:
-        """Call `/api/embed` for one batch and validate the vectors' count and size."""
+        """Call `/api/embed` for one batch and validate the vectors.
+
+        Args:
+            inputs: Texts of the batch, already prefixed.
+
+        Returns:
+            One vector per input.
+
+        Raises:
+            LLMResponseError: If the count or size of the vectors is wrong.
+        """
         if not inputs:
             return []
         body = await self._post(
             "/api/embed",
-            {"model": self._embedding_model, "input": inputs, "truncate": True},
-            model=self._embedding_model,
+            {"model": self.embedding_model, "input": inputs, "truncate": True},
+            model=self.embedding_model,
         )
         embeddings = body.get("embeddings")
         if not isinstance(embeddings, list) or len(embeddings) != len(inputs):
@@ -251,13 +321,29 @@ class OllamaClient:
             if not isinstance(vector, list) or len(vector) != self._embedding_dim:
                 size = len(vector) if isinstance(vector, list) else "?"
                 raise LLMResponseError(
-                    f"Embedding model '{self._embedding_model}' returned {size}-dim vectors, "
+                    f"Embedding model '{self.embedding_model}' returned {size}-dim vectors, "
                     f"but EMBEDDING_DIM is {self._embedding_dim}"
                 )
         return [[float(x) for x in vector] for vector in embeddings]
 
     async def _post(self, path: str, payload: dict[str, Any], *, model: str) -> dict[str, Any]:
-        """POST JSON to Ollama and map transport/HTTP failures to domain exceptions."""
+        """POST JSON to Ollama and map transport and HTTP failures to domain exceptions.
+
+        Args:
+            path: API path, e.g. `/api/chat`.
+            payload: The JSON body.
+            model: Model named in the request, for the "model not found" error.
+
+        Returns:
+            The decoded JSON object.
+
+        Raises:
+            LLMUnavailableError: Ollama can't be reached or timed out.
+            LLMAuthError: The API key was rejected.
+            LLMQuotaError: The request was refused for billing or quota reasons.
+            LLMModelNotFoundError: The model isn't installed.
+            LLMResponseError: Any other error, or a body that isn't a JSON object.
+        """
         try:
             response = await self._http.post(path, json=payload)
         except httpx.TimeoutException as exc:
@@ -291,7 +377,14 @@ class OllamaClient:
 
 
 def _error_message(response: httpx.Response) -> str:
-    """Extract Ollama's `{"error": ...}` message, falling back to the raw body."""
+    """Extract Ollama's `{"error": ...}` message.
+
+    Args:
+        response: A failed response.
+
+    Returns:
+        The error message, falling back to the raw body.
+    """
     try:
         body = response.json()
     except ValueError:

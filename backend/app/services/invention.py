@@ -39,27 +39,27 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import crud
 from app.core.config import settings
 from app.core.exceptions import InventionFailedError, RecipeNotFoundError
-from app.models import Ingredient, Recipe, RecipeIngredient
-from app.schemas import (
-    ExternalIngredient,
-    ExternalRecipe,
+from app.models.ingredient import Ingredient
+from app.models.recipe import Recipe
+from app.models.recipe_ingredient import RecipeIngredient
+from app.schemas.common import normalize_ingredient_name
+from app.schemas.ingest import ExternalIngredient, ExternalRecipe
+from app.schemas.invention import (
     InventedIngredient,
     InventedRecipe,
     InventionRequest,
     InventionResponse,
     InventionSource,
+    Strategy,
     Substitution,
     ValidationReport,
-    normalize_ingredient_name,
 )
-from app.schemas.invention import Strategy
 from app.services.chunking import format_ingredient, split_steps
 from app.services.dietary import DietaryConstraints, Violation
 from app.services.fridge import PANTRY_STAPLES
 from app.services.indexing import try_index_recipe
 from app.services.ingredient_text import find_ingredient
 from app.services.llm import ChatMessage, ChatModel, Embedder
-from app.services.meal_plan import nutrients_out
 from app.services.nutrition import estimate_recipe
 from app.services.prep_time import estimate_prep_time
 from app.services.recipe_search import search_fused
@@ -147,7 +147,14 @@ class _LLMRecipe(BaseModel):
 
 
 def reply_schema(references: int) -> dict[str, Any]:
-    """JSON schema for the reply; `inspired_by` may only name existing reference numbers."""
+    """Build the JSON schema for the model's recipe.
+
+    Args:
+        references: Number of references in the prompt.
+
+    Returns:
+        The schema; `inspired_by` may only name existing reference numbers.
+    """
     schema = _LLMRecipe.model_json_schema()
     inspired = schema["properties"]["inspired_by"]
     if references:
@@ -172,7 +179,11 @@ class _Reference:
 
     @property
     def score(self) -> float:
-        """Rank for the prompt: relevance and fridge use, minus a penalty per conflict."""
+        """Rank the reference for the prompt.
+
+        Returns:
+            Weighted relevance plus fridge use, minus a penalty per conflict.
+        """
         return (
             _SIMILARITY_WEIGHT * max(self.similarity, 0.0)
             + _COVERAGE_WEIGHT * self.coverage
@@ -193,17 +204,38 @@ class _Context:
     staples: frozenset[str]
 
     def has(self, ingredient: str) -> bool:
-        """Whether the user has `ingredient` (in the fridge or as a staple)."""
-        if normalize_ingredient_name(ingredient) in self.staples:
+        """Check whether the user has an ingredient (in the fridge or as a staple).
+
+        Args:
+            ingredient: An ingredient name.
+
+        Returns:
+            `True` if it is available.
+        """
+        if self.is_staple(ingredient):
             return True
         return find_ingredient(self.request.ingredients, ingredient) is not None
 
     def is_staple(self, ingredient: str) -> bool:
-        """Whether `ingredient` is an assumed pantry staple."""
+        """Check whether an ingredient is an assumed pantry staple.
+
+        Args:
+            ingredient: An ingredient name.
+
+        Returns:
+            `True` for staples (only when `assume_staples` is set).
+        """
         return normalize_ingredient_name(ingredient) in self.staples
 
     def coverage(self, names: Sequence[str]) -> float:
-        """Share of the fridge contents a recipe with these ingredients uses (0-1)."""
+        """Measure how much of the fridge a recipe with these ingredients uses.
+
+        Args:
+            names: The recipe's ingredient names.
+
+        Returns:
+            The share of the fridge contents used (0-1); 0 without a fridge.
+        """
         fridge = self.request.ingredients
         if not fridge:
             return 0.0
@@ -219,7 +251,11 @@ class _Check:
 
     @property
     def passed(self) -> bool:
-        """Whether every hard constraint holds."""
+        """Check whether every hard constraint holds.
+
+        Returns:
+            `True` if there are no issues (warnings are allowed).
+        """
         return not self.issues
 
 
@@ -236,12 +272,27 @@ class _Candidate:
 
 
 def _names(recipe: Recipe) -> list[str]:
-    """Ingredient names of a stored recipe (ingredients loaded)."""
+    """List the ingredient names of a stored recipe.
+
+    Args:
+        recipe: The recipe, with its ingredients loaded.
+
+    Returns:
+        The names, in recipe order.
+    """
     return [item.ingredient.name for item in recipe.ingredients]
 
 
 def build_queries(request: InventionRequest, base: Recipe | None) -> list[str]:
-    """Retrieval queries, phrased like the recipes' overview chunks where possible."""
+    """Build the retrieval queries, phrased like the recipes' overview chunks where possible.
+
+    Args:
+        request: The invention request.
+        base: The recipe to adapt, if any.
+
+    Returns:
+        One query per aspect: the fridge, the idea and the base recipe.
+    """
     diet = f"{request.diet.value.capitalize()} recipe" if request.diet else "Recipe"
     queries = []
     if request.ingredients:
@@ -261,6 +312,14 @@ async def _build_context(
     db: AsyncSession, request: InventionRequest, embedder: Embedder
 ) -> _Context:
     """Load the base recipe, retrieve and rank the references.
+
+    Args:
+        db: Database session.
+        request: The invention request.
+        embedder: Embedding model for retrieval.
+
+    Returns:
+        The context for generation and validation.
 
     Raises:
         RecipeNotFoundError: If `base_recipe_id` doesn't exist.
@@ -307,13 +366,29 @@ async def _build_context(
 
 
 def _method(recipe: Recipe, limit: int) -> str:
-    """A recipe's method on one line, cut to `limit` characters."""
+    """Render a recipe's method on one line.
+
+    Args:
+        recipe: A stored recipe.
+        limit: Maximum length in characters.
+
+    Returns:
+        The method, cut to `limit` characters (marked with `[...]`).
+    """
     method = " ".join(split_steps(recipe.instructions)) or recipe.instructions
     return method if len(method) <= limit else method[:limit].rstrip() + " [...]"
 
 
 def _recipe_block(recipe: Recipe, *, method_chars: int) -> str:
-    """A recipe with amounts and method, for the prompt."""
+    """Render a recipe with amounts and method for the prompt.
+
+    Args:
+        recipe: The recipe, with its ingredients loaded.
+        method_chars: Maximum length of the method.
+
+    Returns:
+        The title with metadata, the ingredient line and the method.
+    """
     meta = ", ".join(part for part in (recipe.category, recipe.area) if part)
     ingredients = ", ".join(
         format_ingredient(item.ingredient.name, item.quantity, item.unit)
@@ -327,7 +402,14 @@ def _recipe_block(recipe: Recipe, *, method_chars: int) -> str:
 
 
 def prompt_swaps(context: _Context) -> list[Swap]:
-    """Rule-checked swaps for the restricted ingredients of the base and reference recipes."""
+    """Plan rule-checked swaps for the restricted ingredients of the base and references.
+
+    Args:
+        context: The request's context.
+
+    Returns:
+        At most `_MAX_SWAPS_IN_PROMPT` swaps.
+    """
     names: list[str] = []
     for recipe in [context.base, *(ref.recipe for ref in context.references)]:
         if recipe is not None:
@@ -337,7 +419,14 @@ def prompt_swaps(context: _Context) -> list[Swap]:
 
 
 def build_messages(context: _Context) -> list[ChatMessage]:
-    """Assemble the system prompt and the task, restrictions, swaps and references."""
+    """Assemble the system prompt and the task, restrictions, swaps and references.
+
+    Args:
+        context: The request's context.
+
+    Returns:
+        The system and user messages.
+    """
     request = context.request
     lines = []
     if context.base is not None:
@@ -383,7 +472,16 @@ def build_messages(context: _Context) -> list[ChatMessage]:
 def repair_messages(
     messages: Sequence[ChatMessage], reply: str, problems: Sequence[str]
 ) -> list[ChatMessage]:
-    """Continue the conversation: the model's reply, then what failed validation."""
+    """Continue the conversation with the model's reply and what failed validation.
+
+    Args:
+        messages: The conversation so far.
+        reply: The model's last reply.
+        problems: What the reply failed on.
+
+    Returns:
+        The conversation, ending with the request to fix the problems.
+    """
     listed = "\n".join(f"- {problem}" for problem in problems)
     return [
         *messages,
@@ -401,17 +499,39 @@ def repair_messages(
 
 
 def _clip(value: str | None, limit: int) -> str:
-    """Strip and cut a string from the model ("" for none)."""
+    """Collapse whitespace in a string from the model and cut it.
+
+    Args:
+        value: The text, if any.
+        limit: Maximum length.
+
+    Returns:
+        The cleaned text ("" for none).
+    """
     return " ".join((value or "").split())[:limit]
 
 
 def _clean_name(value: str | None) -> str | None:
-    """Normalize an ingredient name from the model; blank means none."""
+    """Normalize an ingredient name from the model.
+
+    Args:
+        value: The name as the model wrote it.
+
+    Returns:
+        The normalized, length-capped name, or `None` if blank.
+    """
     return normalize_ingredient_name(value or "")[:_MAX_NAME] or None
 
 
 def from_reply(reply: _LLMRecipe, context: _Context) -> InventedRecipe:
     """Turn the model's reply into an `InventedRecipe` (cleaned, deduplicated, capped).
+
+    Args:
+        reply: The parsed reply.
+        context: The request's context.
+
+    Returns:
+        The recipe; category and area come from the base recipe when adapting.
 
     Raises:
         ValidationError: If nothing usable is left (no title, ingredients or steps).
@@ -440,10 +560,17 @@ def from_reply(reply: _LLMRecipe, context: _Context) -> InventedRecipe:
 
 
 def _llm_substitutions(reply: _LLMRecipe, context: _Context) -> list[Substitution]:
-    """The model's substitutions that are plausible and safe.
+    """Keep the model's substitutions that are plausible and safe.
 
     A substitute that breaks the restrictions is dropped; when adapting, so is a change
     of an ingredient the base recipe doesn't have.
+
+    Args:
+        reply: The parsed reply.
+        context: The request's context.
+
+    Returns:
+        The kept substitutions.
     """
     kept = []
     for item in reply.substitutions[:_MAX_LLM_SUBSTITUTIONS]:
@@ -469,7 +596,14 @@ def _llm_substitutions(reply: _LLMRecipe, context: _Context) -> list[Substitutio
 
 
 def as_recipe(draft: InventedRecipe) -> Recipe:
-    """A transient (never saved) ORM recipe, for the nutrition and prep-time estimators."""
+    """Build a transient (never saved) ORM recipe for the nutrition and prep-time estimators.
+
+    Args:
+        draft: The invented recipe.
+
+    Returns:
+        An unsaved recipe with the same title, steps and ingredient lines.
+    """
     return Recipe(
         title=draft.title,
         instructions=draft.instructions(),
@@ -483,7 +617,15 @@ def as_recipe(draft: InventedRecipe) -> Recipe:
 
 
 def validate(draft: InventedRecipe, context: _Context) -> _Check:
-    """Check a recipe against the request: hard constraints first, then soft goals."""
+    """Check a recipe against the request: hard constraints first, then soft goals.
+
+    Args:
+        draft: The recipe to check.
+        context: The request's context.
+
+    Returns:
+        The issues (hard constraints) and warnings (prep time, fridge use).
+    """
     check = _Check()
     constraints = context.constraints
     for violation in constraints.violations(item.name for item in draft.ingredients):
@@ -523,14 +665,30 @@ def validate(draft: InventedRecipe, context: _Context) -> _Check:
 
 
 def _mention_pattern(name: str) -> re.Pattern[str]:
-    """Regex for `name` in free text, case-insensitive, allowing plural endings."""
+    """Build a regex for an ingredient name in free text.
+
+    Args:
+        name: The ingredient name.
+
+    Returns:
+        A case-insensitive pattern matching the name, allowing plural endings.
+    """
     words = [re.escape(word) for word in name.split()]
     body = r"\s+".join(f"{word}(?:e?s)?" for word in words)
     return re.compile(rf"\b{body}\b", re.IGNORECASE)
 
 
 def _same_case(found: str, replacement: str, *, title: bool) -> str:
-    """`replacement` cased like `found` (Title Case in titles, else only the first letter)."""
+    """Case a replacement like the text it replaces.
+
+    Args:
+        found: The matched text.
+        replacement: The substitute.
+        title: Whether the text is a title (Title Case) or prose (first letter only).
+
+    Returns:
+        The replacement, capitalized if `found` was.
+    """
     if not found[:1].isupper():
         return replacement
     return replacement.title() if title else replacement[:1].upper() + replacement[1:]
@@ -543,10 +701,27 @@ def _replace_restricted(
 
     A mention is judged with the two words before it, so "coconut cream" and "peanut
     butter" stay when cream or butter are swapped, and so does an earlier substitute.
+
+    Args:
+        text: Title, summary or step.
+        name: The ingredient to replace.
+        replacement: Its substitute ("" to remove it).
+        constraints: The restrictions that decide what is restricted.
+        title: Whether `text` is a title.
+
+    Returns:
+        The text with the restricted mentions replaced.
     """
 
     def substitute(match: re.Match[str]) -> str:
-        """Replace the match if it's restricted together with its preceding words."""
+        """Replace the match if it's restricted together with its preceding words.
+
+        Args:
+            match: A mention of the ingredient.
+
+        Returns:
+            The replacement, or the mention unchanged.
+        """
         before = text[: match.start()].split()[-2:]
         found = match.group(0)
         window = " ".join([*before, found])
@@ -564,6 +739,15 @@ def _rewrite(
 
     The full name is replaced first ("double cream"), then each of its words that is
     restricted on its own ("the cream"). Left-out ingredients are simply removed.
+
+    Args:
+        text: Title, summary or step.
+        swaps: The planned swaps.
+        constraints: The restrictions that decide what is restricted.
+        title: Whether `text` is a title.
+
+    Returns:
+        The rewritten text, with dangling punctuation and connectives tidied.
     """
     for swap in swaps:
         replacement = swap.substitute or ""
@@ -584,6 +768,13 @@ def apply_rules(
     Restricted ingredients are swapped for their first safe alternative (or left out) and
     their mentions in the title, summary and steps are rewritten; a step that still names
     a restricted food is dropped. The result still has to pass `validate`.
+
+    Args:
+        draft: The recipe to adapt.
+        context: The request's context.
+
+    Returns:
+        The adapted recipe and the substitutions made to its ingredients.
     """
     constraints = context.constraints
     swaps = plan_swaps([item.name for item in draft.ingredients], constraints)
@@ -646,7 +837,15 @@ def apply_rules(
 
 
 def from_stored(recipe: Recipe, context: _Context) -> InventedRecipe | None:
-    """A stored recipe as an `InventedRecipe` (for the fallback); `None` if unusable."""
+    """Convert a stored recipe into an `InventedRecipe` for the fallback.
+
+    Args:
+        recipe: The recipe, with its ingredients loaded.
+        context: The request's context.
+
+    Returns:
+        The recipe, or `None` if it has no ingredients or steps.
+    """
     ingredients = [
         InventedIngredient(
             name=item.ingredient.name,
@@ -679,11 +878,15 @@ async def _generate(
 ) -> tuple[_Candidate | None, _Candidate | None, int]:
     """Ask the model for a recipe, repairing it while validation fails.
 
+    Args:
+        chat_model: The chat model.
+        context: The request's context.
+        rejected: Receives the problems of every rejected draft.
+
     Returns:
         `(accepted, last_draft, attempts)`: the first draft that passed every hard check
         (preferring one without warnings), the last structurally valid draft (for
-        rule-based adaptation), and how many drafts were requested. Problems of rejected
-        drafts are appended to `rejected`.
+        rule-based adaptation), and how many drafts were requested.
 
     Raises:
         LLMError: If the model can't be reached (unlike a bad reply, not recoverable).
@@ -721,9 +924,15 @@ async def _generate(
 
 
 def _fallback(context: _Context) -> _Candidate | None:
-    """The base recipe or the best retrieved one, made compliant by the rules.
+    """Make the base recipe or a retrieved one compliant by the rules.
 
     Every candidate is tried; the first that passes with the fewest warnings wins.
+
+    Args:
+        context: The request's context.
+
+    Returns:
+        The best compliant candidate, or `None` if none passes.
     """
     stored = [context.base] if context.base is not None else []
     stored.extend(ref.recipe for ref in context.pool)
@@ -748,6 +957,15 @@ def _choose(
 ) -> tuple[_Candidate, Strategy]:
     """Pick the result: the model's accepted draft, else the fallbacks in order.
 
+    Args:
+        context: The request's context.
+        accepted: The model's accepted draft, if any.
+        last: The model's last structurally valid draft, if any.
+        rejected: Receives the problems of rejected candidates.
+
+    Returns:
+        The chosen candidate and how it was obtained.
+
     Raises:
         InventionFailedError: If no candidate passes the hard checks.
     """
@@ -767,7 +985,15 @@ def _choose(
 
 
 def _source(context: _Context, used: Sequence[int]) -> list[InventionSource]:
-    """The reference recipes given to the model, marking the ones it drew on."""
+    """List the reference recipes given to the model.
+
+    Args:
+        context: The request's context.
+        used: Numbers of the references the model says it drew on.
+
+    Returns:
+        The references, marking the ones it drew on.
+    """
     return [
         InventionSource(
             recipe_id=ref.recipe.id,
@@ -782,7 +1008,16 @@ def _source(context: _Context, used: Sequence[int]) -> list[InventionSource]:
 async def invent_recipe(
     db: AsyncSession, request: InventionRequest, embedder: Embedder, chat_model: ChatModel
 ) -> InventionResponse:
-    """Invent (or adapt) a recipe that satisfies every restriction of `request`.
+    """Invent (or adapt) a recipe that satisfies every restriction of the request.
+
+    Args:
+        db: Database session.
+        request: Fridge contents, idea or base recipe, restrictions and servings.
+        embedder: Embedding model for retrieval.
+        chat_model: Chat model that writes the recipe.
+
+    Returns:
+        The recipe with nutrition, prep time, sources, substitutions and validation report.
 
     Raises:
         RecipeNotFoundError: If `base_recipe_id` doesn't exist.
@@ -805,7 +1040,7 @@ async def invent_recipe(
         missing_ingredients=[
             item.name for item in recipe.ingredients if not context.has(item.name)
         ],
-        per_serving=nutrients_out(nutrition.total.scaled(1 / recipe.servings)),
+        per_serving=nutrition.total.scaled(1 / recipe.servings).rounded(),
         nutrition_coverage=nutrition.coverage,
         prep_minutes=estimate_prep_time(as_recipe(recipe)).total_minutes,
         base_recipe=(
@@ -823,6 +1058,11 @@ async def invent_recipe(
 
 async def save_invention(db: AsyncSession, recipe: InventedRecipe, embedder: Embedder) -> int:
     """Store an invented recipe in the knowledge base and index it (best effort).
+
+    Args:
+        db: Database session.
+        recipe: The invented recipe.
+        embedder: Embedding model used to index it.
 
     Returns:
         The new recipe's id.

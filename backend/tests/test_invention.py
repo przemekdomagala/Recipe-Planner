@@ -7,7 +7,8 @@ from typing import Any
 import pytest
 from app.core.config import settings
 from app.core.exceptions import LLMUnavailableError
-from app.schemas import Allergen, Diet, ExternalIngredient, ExternalRecipe
+from app.schemas.common import Allergen, Diet
+from app.schemas.ingest import ExternalIngredient, ExternalRecipe
 from app.services.dietary import DietaryConstraints
 from app.services.ingestion import ingest_recipes
 from app.services.llm import ChatMessage
@@ -79,7 +80,12 @@ Reply = Callable[[Sequence[ChatMessage]], str]
 
 @pytest.fixture(autouse=True)
 async def knowledge_base(db_session: AsyncSession, embedder: FakeEmbedder) -> None:
-    """Ingest a small knowledge base for every test in this module."""
+    """Ingest a small knowledge base for every test in this module.
+
+    Args:
+        db_session: Session on the test database.
+        embedder: The fake embedder the app uses.
+    """
     await ingest_recipes(
         db_session,
         [
@@ -102,7 +108,17 @@ async def knowledge_base(db_session: AsyncSession, embedder: FakeEmbedder) -> No
 
 
 def recipe_json(title: str, ingredients: Sequence[Line], steps: Sequence[str], **extra: Any) -> str:
-    """A model reply describing one recipe."""
+    """Build a model reply describing one recipe.
+
+    Args:
+        title: Recipe title.
+        ingredients: Ingredient names.
+        steps: The method's steps.
+        **extra: Further reply fields, e.g. `substitutions`.
+
+    Returns:
+        The reply as JSON.
+    """
     return json.dumps(
         {
             "title": title,
@@ -119,11 +135,25 @@ def recipe_json(title: str, ingredients: Sequence[Line], steps: Sequence[str], *
 
 
 def in_turn(*replies: str) -> Reply:
-    """A model that answers with `replies` one after the other (the last one repeats)."""
+    """Build a model that answers with `replies` one after the other (the last one repeats).
+
+    Args:
+        *replies: The canned replies, in order.
+
+    Returns:
+        A reply function for `FakeChatModel`.
+    """
     calls = 0
 
     def reply(_messages: Sequence[ChatMessage]) -> str:
-        """Return the next canned reply."""
+        """Return the next canned reply.
+
+        Args:
+            _messages: The prompt (unused).
+
+        Returns:
+            The reply.
+        """
         nonlocal calls
         calls += 1
         return replies[min(calls, len(replies)) - 1]
@@ -146,7 +176,15 @@ CURRY_STEPS = [
 
 
 async def invent(client: AsyncClient, **payload: Any) -> dict[str, Any]:
-    """POST an invention request and return the JSON body, asserting success."""
+    """POST an invention request and return the JSON body, asserting success.
+
+    Args:
+        client: HTTP client wired to the app.
+        **payload: The request.
+
+    Returns:
+        The response body.
+    """
     response = await client.post(URL, json=payload)
     assert response.status_code == 200, response.text
     body: dict[str, Any] = response.json()
@@ -154,18 +192,38 @@ async def invent(client: AsyncClient, **payload: Any) -> dict[str, Any]:
 
 
 def by_title(body: dict[str, Any]) -> dict[str, int]:
-    """Recipe ids of the knowledge base, by title (from the response's sources)."""
+    """Index the knowledge-base recipes of a response by title (from its sources).
+
+    Args:
+        body: An invention response.
+
+    Returns:
+        Recipe ids by title.
+    """
     return {source["title"]: source["recipe_id"] for source in body["sources"]}
 
 
 async def recipe_id(client: AsyncClient, title: str) -> int:
-    """Id of a knowledge-base recipe."""
+    """Look up the id of a knowledge-base recipe.
+
+    Args:
+        client: HTTP client wired to the app.
+        title: The recipe's title.
+
+    Returns:
+        Its id.
+    """
     recipes = (await client.get("/api/recipes")).json()
     return next(int(recipe["id"]) for recipe in recipes if recipe["title"] == title)
 
 
 def assert_compliant(recipe: dict[str, Any], constraints: DietaryConstraints) -> None:
-    """No restricted food anywhere in a returned recipe."""
+    """Assert that no restricted food appears anywhere in a returned recipe.
+
+    Args:
+        recipe: The recipe as returned by the API.
+        constraints: The restrictions it must respect.
+    """
     assert constraints.violations(item["name"] for item in recipe["ingredients"]) == []
     for text in (recipe["title"], recipe["summary"], *recipe["steps"]):
         assert constraints.text_violations(text) == [], text
@@ -174,7 +232,12 @@ def assert_compliant(recipe: dict[str, Any], constraints: DietaryConstraints) ->
 async def test_valid_draft_is_returned_with_estimates(
     client: AsyncClient, chat_model: FakeChatModel
 ) -> None:
-    """A draft that passes validation is returned as is, with nutrition and sources."""
+    """A draft that passes validation is returned as is, with nutrition and sources.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+        chat_model: The fake chat model the app uses.
+    """
     chat_model.reply = recipe_json(
         "Coconut Chickpea Skillet", CURRY, CURRY_STEPS, inspired_by=[1], category="Vegetarian"
     )
@@ -215,7 +278,12 @@ async def test_valid_draft_is_returned_with_estimates(
 async def test_failed_draft_is_repaired_by_the_model(
     client: AsyncClient, chat_model: FakeChatModel
 ) -> None:
-    """The model sees what failed and its fixed recipe is used; swaps are offered upfront."""
+    """The model sees what failed and its fixed recipe is used; swaps are offered upfront.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+        chat_model: The fake chat model the app uses.
+    """
     base = await recipe_id(client, "Creamy Chicken Pasta")
     first = recipe_json(
         "Garlic Chicken Pasta",
@@ -286,7 +354,13 @@ async def test_failed_draft_is_repaired_by_the_model(
 async def test_rules_adapt_a_draft_the_model_cannot_fix(
     client: AsyncClient, chat_model: FakeChatModel, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Restricted ingredients and mentions are swapped by the rules, without new mistakes."""
+    """Restricted ingredients and mentions are swapped by the rules, without new mistakes.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+        chat_model: The fake chat model the app uses.
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
     monkeypatch.setattr(settings, "invention_max_repairs", 0)
     chat_model.reply = recipe_json(
         "Creamy Spinach Chickpeas",
@@ -331,7 +405,12 @@ async def test_rules_adapt_a_draft_the_model_cannot_fix(
 async def test_malformed_replies_fall_back_to_a_retrieved_recipe(
     client: AsyncClient, chat_model: FakeChatModel
 ) -> None:
-    """Without a usable draft, the best compliant knowledge-base recipe is returned."""
+    """Without a usable draft, the best compliant knowledge-base recipe is returned.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+        chat_model: The fake chat model the app uses.
+    """
     chat_model.reply = "Sure! Here's a lovely recipe: ..."
 
     body = await invent(client, ingredients=["chickpeas", "spinach"], diet="vegetarian")
@@ -351,7 +430,12 @@ async def test_malformed_replies_fall_back_to_a_retrieved_recipe(
 async def test_fallback_makes_the_base_recipe_compliant(
     client: AsyncClient, chat_model: FakeChatModel
 ) -> None:
-    """Adapting to a vegan, gluten-free diet without the model: every swap is rule-checked."""
+    """Adapting to a vegan, gluten-free diet without the model: every swap is rule-checked.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+        chat_model: The fake chat model the app uses.
+    """
     base = await recipe_id(client, "Creamy Chicken Pasta")
     chat_model.reply = "{}"
 
@@ -385,7 +469,12 @@ async def test_fallback_makes_the_base_recipe_compliant(
 async def test_soft_goals_trigger_a_repair_but_never_block(
     client: AsyncClient, chat_model: FakeChatModel
 ) -> None:
-    """A slow recipe is retried; if it stays slow it's returned with a warning."""
+    """A slow recipe is retried; if it stays slow it's returned with a warning.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+        chat_model: The fake chat model the app uses.
+    """
     slow = recipe_json("Slow Chickpea Stew", CURRY, [*CURRY_STEPS, "Simmer for 2 hours."])
     chat_model.reply = slow
 
@@ -401,7 +490,12 @@ async def test_soft_goals_trigger_a_repair_but_never_block(
 async def test_only_fridge_is_enforced_through_repair(
     client: AsyncClient, chat_model: FakeChatModel
 ) -> None:
-    """With `only_fridge`, extra ingredients are sent back to the model to remove."""
+    """With `only_fridge`, extra ingredients are sent back to the model to remove.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+        chat_model: The fake chat model the app uses.
+    """
     fridge_only = recipe_json(
         "Garlic Spinach Chickpeas",
         [("chickpeas", 400, "g"), ("spinach", 150, "g"), ("garlic", 2, None), ("salt", 1, "tsp")],
@@ -423,7 +517,12 @@ async def test_only_fridge_is_enforced_through_repair(
 async def test_nothing_to_fall_back_on_is_422(
     client: AsyncClient, chat_model: FakeChatModel
 ) -> None:
-    """With no usable draft and no retrieved recipe, the request fails cleanly."""
+    """With no usable draft and no retrieved recipe, the request fails cleanly.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+        chat_model: The fake chat model the app uses.
+    """
     chat_model.reply = "no"
 
     response = await client.post(URL, json={"idea": "ceviche", "filters": {"area": "Peruvian"}})
@@ -433,14 +532,23 @@ async def test_nothing_to_fall_back_on_is_422(
 
 
 async def test_unknown_base_recipe_is_404(client: AsyncClient) -> None:
-    """Adapting a recipe that doesn't exist fails before retrieval."""
+    """Adapting a recipe that doesn't exist fails before retrieval.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+    """
     response = await client.post(URL, json={"base_recipe_id": 999})
 
     assert response.status_code == 404
 
 
 async def test_llm_unavailable_is_503(client: AsyncClient, chat_model: FakeChatModel) -> None:
-    """Transport failures are not masked by the fallbacks."""
+    """Transport failures are not masked by the fallbacks.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+        chat_model: The fake chat model the app uses.
+    """
     chat_model.error = LLMUnavailableError("Ollama is unreachable")
 
     response = await client.post(URL, json={"idea": "soup"})
@@ -459,14 +567,23 @@ async def test_llm_unavailable_is_503(client: AsyncClient, chat_model: FakeChatM
     ],
 )
 async def test_invalid_requests_are_rejected(client: AsyncClient, payload: dict[str, Any]) -> None:
-    """A request needs a starting point; `only_fridge` needs a fridge."""
+    """A request needs a starting point; `only_fridge` needs a fridge.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+        payload: A request body that must be rejected.
+    """
     response = await client.post(URL, json=payload)
 
     assert response.status_code == 422
 
 
 async def test_saved_invention_is_stored_and_searchable(client: AsyncClient) -> None:
-    """Saving creates an `invented` recipe that semantic search finds."""
+    """Saving creates an `invented` recipe that semantic search finds.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+    """
     recipe = {
         "title": "Smoky Chickpea Tacos",
         "summary": "Weeknight tacos.",

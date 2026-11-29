@@ -13,24 +13,29 @@ DbSession = Annotated[AsyncSession, Depends(get_db)]
 
 
 def get_chat_client(request: Request) -> OllamaClient:
-    """The chat-model client created in the app lifespan."""
+    """Provide the chat-model client created in the app lifespan.
+
+    Args:
+        request: The incoming request, whose app holds the client.
+
+    Returns:
+        The shared chat client (tests override this dependency with a fake).
+    """
     return cast(OllamaClient, request.app.state.chat_client)
 
 
 def get_embedding_client(request: Request) -> OllamaClient:
-    """The embedding-model client created in the app lifespan."""
+    """Provide the embedding-model client created in the app lifespan.
+
+    Args:
+        request: The incoming request, whose app holds the client.
+
+    Returns:
+        The shared embedding client (tests override this dependency with a fake).
+    """
     return cast(OllamaClient, request.app.state.embedding_client)
 
 
-def get_embedder(client: Annotated[OllamaClient, Depends(get_embedding_client)]) -> Embedder:
-    """The embedding model; tests override this with a deterministic fake."""
-    return client
-
-
-def get_chat_model(client: Annotated[OllamaClient, Depends(get_chat_client)]) -> ChatModel:
-    """The chat model; tests override this with a fake."""
-    return client
-
-
-EmbedderDep = Annotated[Embedder, Depends(get_embedder)]
-ChatModelDep = Annotated[ChatModel, Depends(get_chat_model)]
+# Services only see the protocols, so any implementation (or a test fake) fits.
+EmbedderDep = Annotated[Embedder, Depends(get_embedding_client)]
+ChatModelDep = Annotated[ChatModel, Depends(get_chat_client)]

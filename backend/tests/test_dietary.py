@@ -1,7 +1,7 @@
 """Unit tests for ingredient matching and the allergen / diet rules."""
 
 import pytest
-from app.schemas import Allergen, Diet
+from app.schemas.common import Allergen, Diet
 from app.services.dietary import DietaryConstraints, Violation
 from app.services.ingredient_text import find_ingredient, mentions, same_ingredient, tokenize
 
@@ -49,7 +49,12 @@ def test_same_ingredient_and_find_ingredient() -> None:
     ],
 )
 def test_allergen_triggers(ingredient: str, allergen: Allergen) -> None:
-    """Common ingredients are recognized as containing their allergen."""
+    """Common ingredients are recognized as containing their allergen.
+
+    Args:
+        ingredient: Ingredient name to check.
+        allergen: Allergen to check against.
+    """
     assert DietaryConstraints(allergens=frozenset({allergen})).reasons(ingredient)
 
 
@@ -70,7 +75,12 @@ def test_allergen_triggers(ingredient: str, allergen: Allergen) -> None:
     ],
 )
 def test_allergen_lookalikes_are_exempt(ingredient: str, allergen: Allergen) -> None:
-    """Lookalike names don't trigger the allergen."""
+    """Lookalike names don't trigger the allergen.
+
+    Args:
+        ingredient: Ingredient name to check.
+        allergen: Allergen to check against.
+    """
     assert not DietaryConstraints(allergens=frozenset({allergen})).reasons(ingredient)
 
 
@@ -83,7 +93,13 @@ def test_allergen_lookalikes_are_exempt(ingredient: str, allergen: Allergen) -> 
     ],
 )
 def test_diet_rules(diet: Diet, allowed: list[str], forbidden: list[str]) -> None:
-    """Each diet forbids exactly its food groups."""
+    """Each diet forbids exactly its food groups.
+
+    Args:
+        diet: Diet to enforce.
+        allowed: Ingredients the diet allows.
+        forbidden: Ingredients the diet forbids.
+    """
     constraints = DietaryConstraints(diet=diet)
     for ingredient in allowed:
         assert not constraints.reasons(ingredient), ingredient

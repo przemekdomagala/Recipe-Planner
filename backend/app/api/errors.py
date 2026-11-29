@@ -7,7 +7,16 @@ from app.core.exceptions import LLMError, LLMResponseError
 
 
 async def _llm_error_handler(_request: Request, exc: Exception) -> JSONResponse:
-    """502 for a bad upstream answer, 503 when the LLM is unreachable/unauthorized/missing."""
+    """Turn an LLM failure into a JSON error response.
+
+    Args:
+        _request: The request that failed (unused).
+        exc: The `LLMError` that was raised.
+
+    Returns:
+        502 for a bad upstream answer (`LLMResponseError`), otherwise 503 (unreachable,
+        unauthorized, out of credits or missing model).
+    """
     code = (
         status.HTTP_502_BAD_GATEWAY
         if isinstance(exc, LLMResponseError)
@@ -17,5 +26,9 @@ async def _llm_error_handler(_request: Request, exc: Exception) -> JSONResponse:
 
 
 def register_exception_handlers(app: FastAPI) -> None:
-    """Install the LLM error handlers on `app`."""
+    """Install the LLM error handler.
+
+    Args:
+        app: The application to configure.
+    """
     app.add_exception_handler(LLMError, _llm_error_handler)

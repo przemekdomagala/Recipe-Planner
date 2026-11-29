@@ -1,7 +1,9 @@
 """Unit tests for the nutrition, prep-time and shopping-list estimates."""
 
 import pytest
-from app.models import Ingredient, Recipe, RecipeIngredient
+from app.models.ingredient import Ingredient
+from app.models.recipe import Recipe
+from app.models.recipe_ingredient import RecipeIngredient
 from app.services.nutrition import (
     amount_in_grams,
     estimate_recipe,
@@ -16,7 +18,15 @@ from app.services.shopping import PlannedRecipe, shopping_list
 def recipe(
     lines: list[tuple[str, float | None, str | None]], instructions: str = "Cook."
 ) -> Recipe:
-    """A transient recipe with the given (name, quantity, unit) ingredient lines."""
+    """Build a transient recipe with the given ingredient lines.
+
+    Args:
+        lines: `(name, quantity, unit)` of each ingredient.
+        instructions: Recipe method.
+
+    Returns:
+        The unsaved recipe.
+    """
     return Recipe(
         title="Test",
         instructions=instructions,
@@ -50,7 +60,12 @@ def recipe(
     ],
 )
 def test_most_specific_food_wins(ingredient: str, food: str) -> None:
-    """The longest matching phrase decides, so compound names aren't misread."""
+    """The longest matching phrase decides, so compound names aren't misread.
+
+    Args:
+        ingredient: Ingredient name as a recipe lists it.
+        food: Name of the lexicon entry it should match.
+    """
     found = match_food(ingredient)
     assert found is not None
     assert found.name == food
@@ -81,7 +96,14 @@ def test_unknown_food_is_none() -> None:
 def test_amounts_are_converted_to_grams(
     ingredient: str, quantity: float | None, unit: str | None, grams: float
 ) -> None:
-    """Weights, volumes (with density), pieces and packages become grams."""
+    """Weights, volumes (with density), pieces and packages become grams.
+
+    Args:
+        ingredient: Ingredient name as a recipe lists it.
+        quantity: Parsed quantity.
+        unit: Parsed unit.
+        grams: Expected weight in grams.
+    """
     food = match_food(ingredient)
     assert food is not None
     assert amount_in_grams(food, quantity, unit) == pytest.approx(grams)
@@ -114,7 +136,13 @@ def test_deep_frying_oil_is_mostly_not_eaten() -> None:
     [(0, 0, 4), (1800, 2400, 4), (300, 300, 1), (6000, 9000, 10), (900, 4200, 6)],
 )
 def test_servings_estimate(grams: float, kcal: float, servings: int) -> None:
-    """A serving is at most ~450 g or ~700 kcal; unknown sizes use the default."""
+    """A serving is at most ~450 g or ~700 kcal; unknown sizes use the default.
+
+    Args:
+        grams: Recipe weight.
+        kcal: Recipe energy.
+        servings: Expected number of servings.
+    """
     assert estimate_servings(grams, kcal) == servings
 
 
@@ -138,7 +166,12 @@ def test_perishables() -> None:
     ],
 )
 def test_mentioned_durations(instructions: str, minutes: float | None) -> None:
-    """Durations are summed, ranges count with their upper bound."""
+    """Durations are summed, ranges count with their upper bound.
+
+    Args:
+        instructions: Recipe method.
+        minutes: Expected sum of the mentioned durations.
+    """
     assert mentioned_minutes(instructions) == minutes
 
 

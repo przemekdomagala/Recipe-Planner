@@ -1,20 +1,19 @@
 """Tests for fridge suggestions (`POST /api/fridge/suggestions`)."""
 
 import json
-import re
 from collections.abc import Callable, Sequence
 from typing import Any
 
 import pytest
 from app.core.config import settings
 from app.core.exceptions import LLMUnavailableError
-from app.schemas import ExternalIngredient, ExternalRecipe
+from app.schemas.ingest import ExternalIngredient, ExternalRecipe
 from app.services.ingestion import ingest_recipes
 from app.services.llm import ChatMessage
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from tests.fakes import FakeChatModel, FakeEmbedder
+from tests.fakes import FakeChatModel, FakeEmbedder, prompt_numbers
 
 URL = "/api/fridge/suggestions"
 FRIDGE = ["Chicken", "rice", "spinach", "garlic", "eggs"]
@@ -35,7 +34,12 @@ Reply = Callable[[Sequence[ChatMessage]], str]
 
 @pytest.fixture(autouse=True)
 async def knowledge_base(db_session: AsyncSession, embedder: FakeEmbedder) -> None:
-    """Ingest a small knowledge base for every test in this module."""
+    """Ingest a small knowledge base for every test in this module.
+
+    Args:
+        db_session: Session on the test database.
+        embedder: The fake embedder the app uses.
+    """
     await ingest_recipes(
         db_session,
         [
@@ -53,18 +57,26 @@ async def knowledge_base(db_session: AsyncSession, embedder: FakeEmbedder) -> No
     )
 
 
-def numbers(messages: Sequence[ChatMessage]) -> dict[str, int]:
-    """Map candidate titles to their numbers in the prompt."""
-    found = re.findall(r"^\[(\d+)\] (.+?)(?: \(.*\))?$", messages[-1].content, re.MULTILINE)
-    return {title: int(number) for number, title in found}
-
-
 def picks(*choices: tuple[str, dict[str, Any]]) -> Reply:
-    """A model reply choosing the given titles (with extra fields), best first."""
+    """Build a model reply choosing the given titles (with extra fields), best first.
+
+    Args:
+        *choices: `(title, extra fields)` of each pick.
+
+    Returns:
+        A reply function for `FakeChatModel`.
+    """
 
     def reply(messages: Sequence[ChatMessage]) -> str:
-        """Resolve the titles to prompt numbers and answer with JSON."""
-        by_title = numbers(messages)
+        """Resolve the titles to prompt numbers and answer with JSON.
+
+        Args:
+            messages: The prompt.
+
+        Returns:
+            The JSON reply.
+        """
+        by_title = prompt_numbers(messages)
         suggestions = [{"recipe": by_title[title], **extra} for title, extra in choices]
         return json.dumps({"suggestions": suggestions})
 
@@ -72,7 +84,15 @@ def picks(*choices: tuple[str, dict[str, Any]]) -> Reply:
 
 
 async def suggest(client: AsyncClient, **payload: Any) -> dict[str, Any]:
-    """POST a fridge request and return the JSON body, asserting success."""
+    """POST a fridge request and return the JSON body, asserting success.
+
+    Args:
+        client: HTTP client wired to the app.
+        **payload: Request fields besides the fridge contents.
+
+    Returns:
+        The response body.
+    """
     response = await client.post(URL, json={"ingredients": FRIDGE, **payload})
     assert response.status_code == 200, response.text
     body: dict[str, Any] = response.json()
@@ -82,7 +102,12 @@ async def suggest(client: AsyncClient, **payload: Any) -> dict[str, Any]:
 async def test_llm_ranking_is_returned_with_coverage(
     client: AsyncClient, chat_model: FakeChatModel
 ) -> None:
-    """The model's order and reasons are used; coverage and missing items are computed."""
+    """The model's order and reasons are used; coverage and missing items are computed.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+        chat_model: The fake chat model the app uses.
+    """
     chat_model.reply = picks(
         ("Spinach Rice Pilaf", {"reason": "Uses your rice and spinach."}),
         ("Chicken Fried Rice", {"reason": "Classic leftover dish."}),
@@ -115,7 +140,12 @@ async def test_llm_ranking_is_returned_with_coverage(
 async def test_unadapted_conflicts_are_excluded_and_slots_refilled(
     client: AsyncClient, chat_model: FakeChatModel
 ) -> None:
-    """A pick that still contains an allergen is dropped; compliant recipes fill its slot."""
+    """A pick that still contains an allergen is dropped; compliant recipes fill its slot.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+        chat_model: The fake chat model the app uses.
+    """
     chat_model.reply = picks(("Creamy Garlic Chicken", {"reason": "Rich and creamy."}))
 
     body = await suggest(client, allergens=["dairy"])
@@ -137,7 +167,12 @@ async def test_unadapted_conflicts_are_excluded_and_slots_refilled(
 async def test_safe_adaptations_make_a_recipe_eligible(
     client: AsyncClient, chat_model: FakeChatModel
 ) -> None:
-    """Replacing every conflicting ingredient with a safe substitute passes the check."""
+    """Replacing every conflicting ingredient with a safe substitute passes the check.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+        chat_model: The fake chat model the app uses.
+    """
     adaptations = [
         {"replace": "Butter", "substitute": "olive oil", "note": "Sear in oil."},
         {"replace": "cream", "substitute": "coconut cream", "note": "Same amount."},
@@ -166,7 +201,12 @@ async def test_safe_adaptations_make_a_recipe_eligible(
 async def test_unsafe_or_hallucinated_adaptations_are_rejected(
     client: AsyncClient, chat_model: FakeChatModel
 ) -> None:
-    """An unsafe substitute or a swap of an absent ingredient doesn't clear a conflict."""
+    """An unsafe substitute or a swap of an absent ingredient doesn't clear a conflict.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+        chat_model: The fake chat model the app uses.
+    """
     adaptations = [
         {"replace": "butter", "substitute": "ghee", "note": "Nutty flavour."},
         {"replace": "double cream", "substitute": "oat milk", "note": "Lighter."},
@@ -183,11 +223,23 @@ async def test_unsafe_or_hallucinated_adaptations_are_rejected(
 
 
 async def test_invalid_picks_are_ignored(client: AsyncClient, chat_model: FakeChatModel) -> None:
-    """Unknown recipe numbers and duplicates are skipped."""
+    """Unknown recipe numbers and duplicates are skipped.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+        chat_model: The fake chat model the app uses.
+    """
 
     def reply(messages: Sequence[ChatMessage]) -> str:
-        """Pick a non-existent recipe and the pilaf twice."""
-        pilaf = numbers(messages)["Spinach Rice Pilaf"]
+        """Pick a non-existent recipe and the pilaf twice.
+
+        Args:
+            messages: The prompt.
+
+        Returns:
+            The JSON reply.
+        """
+        pilaf = prompt_numbers(messages)["Spinach Rice Pilaf"]
         return json.dumps({"suggestions": [{"recipe": 99}, {"recipe": pilaf}, {"recipe": pilaf}]})
 
     chat_model.reply = reply
@@ -201,7 +253,12 @@ async def test_invalid_picks_are_ignored(client: AsyncClient, chat_model: FakeCh
 async def test_malformed_reply_falls_back_to_deterministic_ranking(
     client: AsyncClient, chat_model: FakeChatModel
 ) -> None:
-    """Non-JSON output still yields compliant suggestions, without reasons or model."""
+    """Non-JSON output still yields compliant suggestions, without reasons or model.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+        chat_model: The fake chat model the app uses.
+    """
     chat_model.reply = "Sure! Here are some recipes: ..."
 
     body = await suggest(client, diet="vegetarian")
@@ -218,12 +275,17 @@ async def test_malformed_reply_falls_back_to_deterministic_ranking(
 async def test_heavily_conflicting_recipes_stay_out_of_the_prompt(
     client: AsyncClient, chat_model: FakeChatModel
 ) -> None:
-    """Recipes with more conflicts than `fridge_max_conflicts` aren't offered to the model."""
+    """Recipes with more conflicts than `fridge_max_conflicts` aren't offered to the model.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+        chat_model: The fake chat model the app uses.
+    """
     chat_model.reply = picks()
 
     body = await suggest(client, diet="vegan")
 
-    prompt = numbers(chat_model.received[0])
+    prompt = prompt_numbers(chat_model.received[0])
     assert "Creamy Garlic Chicken" not in prompt  # chicken, butter and cream
     assert "Spinach Rice Pilaf" in prompt
     reasons = {e["title"]: e["reasons"] for e in body["excluded"]}
@@ -234,7 +296,12 @@ async def test_heavily_conflicting_recipes_stay_out_of_the_prompt(
 async def test_avoided_ingredients_are_enforced(
     client: AsyncClient, chat_model: FakeChatModel
 ) -> None:
-    """User-listed dislikes are treated like allergens."""
+    """User-listed dislikes are treated like allergens.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+        chat_model: The fake chat model the app uses.
+    """
     chat_model.reply = picks(("Spinach Rice Pilaf", {}))
 
     body = await suggest(client, avoid=["Onion"])
@@ -247,7 +314,12 @@ async def test_avoided_ingredients_are_enforced(
 
 
 async def test_no_candidates_skips_the_llm(client: AsyncClient, chat_model: FakeChatModel) -> None:
-    """When filters leave nothing to rank, the model isn't called."""
+    """When filters leave nothing to rank, the model isn't called.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+        chat_model: The fake chat model the app uses.
+    """
     body = await suggest(client, filters={"area": "Peruvian"})
 
     assert body["suggestions"] == []
@@ -256,7 +328,12 @@ async def test_no_candidates_skips_the_llm(client: AsyncClient, chat_model: Fake
 
 
 async def test_llm_unavailable_is_503(client: AsyncClient, chat_model: FakeChatModel) -> None:
-    """Transport failures are not masked by the fallback."""
+    """Transport failures are not masked by the fallback.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+        chat_model: The fake chat model the app uses.
+    """
     chat_model.error = LLMUnavailableError("Ollama is unreachable")
 
     response = await client.post(URL, json={"ingredients": FRIDGE})
@@ -275,7 +352,12 @@ async def test_llm_unavailable_is_503(client: AsyncClient, chat_model: FakeChatM
     ],
 )
 async def test_invalid_requests_are_rejected(client: AsyncClient, payload: dict[str, Any]) -> None:
-    """Empty fridges and unknown allergens or diets fail validation."""
+    """Empty fridges and unknown allergens or diets fail validation.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+        payload: A request body that must be rejected.
+    """
     response = await client.post(URL, json=payload)
 
     assert response.status_code == 422

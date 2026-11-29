@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import crud
-from app.schemas import ExternalRecipe
+from app.schemas.ingest import ExternalRecipe
 from app.services.indexing import index_recipe
 from app.services.llm import Embedder
 
@@ -42,6 +42,9 @@ async def ingest_recipes(
         embedder: Embedding model used for indexing.
         force_reindex: Re-embed every recipe, even unchanged ones.
         on_progress: Called with `(done, total)` after each recipe.
+
+    Returns:
+        How many recipes were created, updated and (re)indexed.
 
     Raises:
         LLMError: If embedding fails (recipes processed so far stay committed).

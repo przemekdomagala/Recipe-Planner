@@ -8,8 +8,12 @@ from sqlalchemy.orm import selectinload
 
 from app.core.exceptions import IngredientsNotFoundError
 from app.crud.ingredient import get_or_create_ingredients
-from app.models import Ingredient, Recipe, RecipeIngredient
-from app.schemas import ExternalRecipe, RecipeCreate, normalize_ingredient_name
+from app.models.ingredient import Ingredient
+from app.models.recipe import Recipe
+from app.models.recipe_ingredient import RecipeIngredient
+from app.schemas.common import normalize_ingredient_name
+from app.schemas.ingest import ExternalRecipe
+from app.schemas.recipe import RecipeCreate
 
 _WITH_INGREDIENTS = selectinload(Recipe.ingredients).selectinload(RecipeIngredient.ingredient)
 # Chunk metadata only: `RecipeChunk.embedding` is deferred and never needed here.
@@ -19,7 +23,7 @@ _WITH_CHUNKS = selectinload(Recipe.chunks)
 async def get_recipe(
     db: AsyncSession, recipe_id: int, *, with_chunks: bool = False
 ) -> Recipe | None:
-    """Return a recipe with its ingredients eagerly loaded, or `None` if missing.
+    """Load a recipe with its ingredients.
 
     `populate_existing` refreshes an instance already in the session's identity map, so
     relationships added in the same session are reflected.
@@ -28,6 +32,9 @@ async def get_recipe(
         db: Database session.
         recipe_id: Recipe primary key.
         with_chunks: Also load the recipe's chunks (without their embeddings).
+
+    Returns:
+        The recipe, or `None` if it doesn't exist.
     """
     options = [_WITH_INGREDIENTS, _WITH_CHUNKS] if with_chunks else [_WITH_INGREDIENTS]
     result = await db.scalars(
@@ -40,12 +47,15 @@ async def get_recipe(
 
 
 async def get_recipes(db: AsyncSession, *, skip: int = 0, limit: int = 100) -> Sequence[Recipe]:
-    """Return recipes ordered by id, with their ingredients eagerly loaded.
+    """Return recipes ordered by id, with their ingredients loaded.
 
     Args:
         db: Database session.
         skip: Number of rows to skip.
         limit: Maximum number of rows to return.
+
+    Returns:
+        One page of recipes.
     """
     result = await db.scalars(
         select(Recipe).order_by(Recipe.id).offset(skip).limit(limit).options(_WITH_INGREDIENTS)
@@ -54,9 +64,14 @@ async def get_recipes(db: AsyncSession, *, skip: int = 0, limit: int = 100) -> S
 
 
 async def get_recipes_by_ids(db: AsyncSession, recipe_ids: Sequence[int]) -> list[Recipe]:
-    """Return the given recipes with ingredients loaded, in the order of `recipe_ids`.
+    """Load the given recipes with their ingredients.
 
-    Unknown ids are skipped.
+    Args:
+        db: Database session.
+        recipe_ids: Recipe primary keys; unknown ids are skipped.
+
+    Returns:
+        The recipes, in the order of `recipe_ids`.
     """
     if not recipe_ids:
         return []
@@ -68,7 +83,14 @@ async def get_recipes_by_ids(db: AsyncSession, recipe_ids: Sequence[int]) -> lis
 
 
 async def get_recipe_ids(db: AsyncSession) -> list[int]:
-    """Return the ids of all recipes, ascending."""
+    """List the ids of all recipes.
+
+    Args:
+        db: Database session.
+
+    Returns:
+        The ids, ascending.
+    """
     result = await db.scalars(select(Recipe.id).order_by(Recipe.id))
     return list(result)
 

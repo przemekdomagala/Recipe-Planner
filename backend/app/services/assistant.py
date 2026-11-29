@@ -9,8 +9,9 @@ from collections.abc import Sequence
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import crud
-from app.models import Recipe
-from app.schemas import AskRequest, AskResponse, RecipeSearchRequest
+from app.models.recipe import Recipe
+from app.schemas.assistant import AskRequest, AskResponse
+from app.schemas.search import RecipeSearchRequest
 from app.services.chunking import format_ingredient
 from app.services.llm import ChatMessage, ChatModel, Embedder
 from app.services.recipe_search import search_recipes
@@ -33,7 +34,14 @@ Answer the user's question using ONLY the recipes provided in the context.
 
 
 def build_context(recipes: Sequence[Recipe]) -> str:
-    """Render recipes (ingredients loaded) as numbered context blocks for the prompt."""
+    """Render recipes as numbered context blocks for the prompt.
+
+    Args:
+        recipes: Retrieved recipes, with their ingredients loaded.
+
+    Returns:
+        The blocks (`[1] Title (meta)`, ingredients, shortened instructions).
+    """
     blocks = []
     for number, recipe in enumerate(recipes, start=1):
         meta = ", ".join(part for part in (recipe.category, recipe.area) if part)
@@ -53,7 +61,15 @@ def build_context(recipes: Sequence[Recipe]) -> str:
 
 
 def build_messages(question: str, recipes: Sequence[Recipe]) -> list[ChatMessage]:
-    """Assemble the system prompt, the retrieved context and the user's question."""
+    """Assemble the system prompt, the retrieved context and the user's question.
+
+    Args:
+        question: The user's question.
+        recipes: Retrieved recipes, with their ingredients loaded.
+
+    Returns:
+        The system and user messages.
+    """
     user_prompt = f"Context recipes:\n\n{build_context(recipes)}\n\nQuestion: {question}"
     return [ChatMessage("system", SYSTEM_PROMPT), ChatMessage("user", user_prompt)]
 
@@ -64,6 +80,15 @@ async def answer_question(
     """Retrieve recipes relevant to the question and ask the chat model to answer.
 
     If nothing is retrieved the LLM is not called and a fixed answer is returned.
+
+    Args:
+        db: Database session.
+        request: The question, context size and filters.
+        embedder: Embedding model for retrieval.
+        chat_model: Chat model that writes the answer.
+
+    Returns:
+        The answer and the recipes it was grounded on.
 
     Raises:
         LLMError: If embedding or generation fails.

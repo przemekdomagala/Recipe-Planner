@@ -131,7 +131,14 @@ class Swap:
 
 
 def alternatives(ingredient: str) -> tuple[str, ...]:
-    """Candidate replacements for `ingredient` (longest matching phrase wins), best first."""
+    """List candidate replacements for an ingredient (the longest matching phrase wins).
+
+    Args:
+        ingredient: An ingredient name.
+
+    Returns:
+        The replacements, best first; empty if no rule covers the ingredient.
+    """
     tokens = tokenize(ingredient)
     for phrase, options in _ENTRIES:
         if contains_phrase(tokens, phrase):
@@ -140,16 +147,31 @@ def alternatives(ingredient: str) -> tuple[str, ...]:
 
 
 def safe_substitute(ingredient: str, constraints: DietaryConstraints) -> str | None:
-    """The first alternative to `ingredient` that respects `constraints`; `None` if none."""
+    """Find the first alternative to an ingredient that respects the restrictions.
+
+    Args:
+        ingredient: The ingredient to replace.
+        constraints: The restrictions the replacement must respect.
+
+    Returns:
+        The substitute, or `None` if no alternative is safe.
+    """
     return next(
         (option for option in alternatives(ingredient) if not constraints.reasons(option)), None
     )
 
 
 def plan_swaps(ingredients: Sequence[str], constraints: DietaryConstraints) -> list[Swap]:
-    """A swap for every ingredient that breaks `constraints`, in input order.
+    """Plan a swap for every ingredient that breaks the restrictions.
 
     An ingredient without a safe alternative is left out (`substitute=None`).
+
+    Args:
+        ingredients: A recipe's ingredient names.
+        constraints: The restrictions to enforce.
+
+    Returns:
+        The swaps, in input order.
     """
     swaps = []
     for ingredient in ingredients:

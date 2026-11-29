@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 from app import crud
-from app.schemas import ExternalIngredient, ExternalRecipe
+from app.schemas.ingest import ExternalIngredient, ExternalRecipe
 from app.services.ingestion import ingest_recipes
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,7 +16,15 @@ DAY = "2026-11-30"
 
 @pytest.fixture
 async def recipe_id(db_session: AsyncSession, embedder: FakeEmbedder) -> int:
-    """A recipe with known amounts: 400 g chicken breast and 200 g rice (2 servings)."""
+    """Ingest a recipe with known amounts: 400 g chicken breast and 200 g rice (2 servings).
+
+    Args:
+        db_session: Session on the test database.
+        embedder: The fake embedder the app uses.
+
+    Returns:
+        The recipe's id.
+    """
     await ingest_recipes(
         db_session,
         [
@@ -39,7 +47,15 @@ async def recipe_id(db_session: AsyncSession, embedder: FakeEmbedder) -> int:
 
 
 async def log(client: AsyncClient, **payload: Any) -> dict[str, Any]:
-    """POST a food log entry, asserting success."""
+    """POST a food log entry, asserting success.
+
+    Args:
+        client: HTTP client wired to the app.
+        **payload: The entry.
+
+    Returns:
+        The created entry.
+    """
     response = await client.post("/api/tracking/entries", json={"eaten_on": DAY, **payload})
     assert response.status_code == 201, response.text
     body: dict[str, Any] = response.json()
@@ -47,7 +63,11 @@ async def log(client: AsyncClient, **payload: Any) -> dict[str, Any]:
 
 
 async def test_goals_default_to_reference_intakes_and_can_be_saved(client: AsyncClient) -> None:
-    """Without saved goals the EU reference intakes apply; PUT replaces them."""
+    """Without saved goals the EU reference intakes apply; PUT replaces them.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+    """
     default = (await client.get("/api/tracking/goals")).json()
     assert default == {"kcal": 2000, "protein_g": 50, "carbs_g": 260, "fat_g": 70}
 
@@ -57,7 +77,12 @@ async def test_goals_default_to_reference_intakes_and_can_be_saved(client: Async
 
 
 async def test_recipe_nutrition_endpoint(client: AsyncClient, recipe_id: int) -> None:
-    """Totals, per-serving values, coverage and prep time of a recipe."""
+    """Totals, per-serving values, coverage and prep time of a recipe.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+        recipe_id: Id of the seeded chicken and rice recipe.
+    """
     response = await client.get(f"/api/recipes/{recipe_id}/nutrition")
 
     assert response.status_code == 200
@@ -75,7 +100,12 @@ async def test_recipe_nutrition_endpoint(client: AsyncClient, recipe_id: int) ->
 async def test_day_summary_tracks_recipes_and_manual_entries(
     client: AsyncClient, recipe_id: int
 ) -> None:
-    """Recipe entries are estimated for the servings; totals and remaining follow."""
+    """Recipe entries are estimated for the servings; totals and remaining follow.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+        recipe_id: Id of the seeded chicken and rice recipe.
+    """
     await client.put("/api/tracking/goals", json={"kcal": 2000, "protein_g": 150})
     meal = await log(client, recipe_id=recipe_id, servings=1.5, slot="lunch")
     snack = await log(client, name="Apple", kcal=95, carbs_g=25)
@@ -94,7 +124,12 @@ async def test_day_summary_tracks_recipes_and_manual_entries(
 
 
 async def test_delete_entry(client: AsyncClient, recipe_id: int) -> None:
-    """Deleting an entry removes it; other days and other entries are untouched."""
+    """Deleting an entry removes it; other days and other entries are untouched.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+        recipe_id: Id of the seeded chicken and rice recipe.
+    """
     entry = await log(client, recipe_id=recipe_id)
     await log(client, name="Toast", kcal=150, eaten_on="2026-11-29")
 
@@ -106,7 +141,11 @@ async def test_delete_entry(client: AsyncClient, recipe_id: int) -> None:
 
 
 async def test_history_includes_empty_days(client: AsyncClient) -> None:
-    """Every day of the range is listed, with its totals."""
+    """Every day of the range is listed, with its totals.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+    """
     await log(client, name="Soup", kcal=300, protein_g=10)
     await log(client, name="Bread", kcal=200)
 
@@ -138,14 +177,23 @@ async def test_history_includes_empty_days(client: AsyncClient) -> None:
     ],
 )
 async def test_invalid_entries_are_rejected(client: AsyncClient, payload: dict[str, Any]) -> None:
-    """An entry needs a recipe, or a name and kcal, but not a recipe with manual values."""
+    """An entry needs a recipe, or a name and kcal, but not a recipe with manual values.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+        payload: A request body that must be rejected.
+    """
     response = await client.post("/api/tracking/entries", json=payload)
 
     assert response.status_code == 422
 
 
 async def test_unknown_recipe_is_422(client: AsyncClient) -> None:
-    """Logging a recipe that doesn't exist fails."""
+    """Logging a recipe that doesn't exist fails.
+
+    Args:
+        client: HTTP client wired to the app with the test database and fake models.
+    """
     response = await client.post("/api/tracking/entries", json={"recipe_id": 999})
 
     assert response.status_code == 422

@@ -25,7 +25,8 @@ from app.core.exceptions import (
     RecipeSourceError,
 )
 from app.db.session import AsyncSessionLocal, init_db
-from app.schemas import Allergen, Diet, InventionRequest, InventionResponse
+from app.schemas.common import Allergen, Diet
+from app.schemas.invention import InventionRequest, InventionResponse
 from app.services.chunking import format_ingredient
 from app.services.indexing import reindex_recipes
 from app.services.ingestion import ingest_recipes
@@ -33,13 +34,24 @@ from app.services.invention import invent_recipe
 
 
 def _progress(done: int, total: int) -> None:
-    """Print a single-line progress counter."""
+    """Print a single-line progress counter.
+
+    Args:
+        done: Recipes processed so far.
+        total: Recipes to process.
+    """
     end = "\n" if done == total else ""
     print(f"\r  processed {done}/{total}", end=end, flush=True)
 
 
 async def _ingest_mealdb(letters: str, limit: int | None, force: bool) -> None:
-    """Fetch TheMealDB recipes and ingest them."""
+    """Fetch TheMealDB recipes and ingest them.
+
+    Args:
+        letters: First letters of the meal names to fetch.
+        limit: Import at most this many recipes; `None` for all.
+        force: Re-embed recipes whose text didn't change.
+    """
     await init_db()
     async with TheMealDBClient() as source:
         recipes = await source.fetch_all(letters)
@@ -54,7 +66,11 @@ async def _ingest_mealdb(letters: str, limit: int | None, force: bool) -> None:
 
 
 async def _reindex(force: bool) -> None:
-    """Re-embed recipes whose chunks are missing or stale."""
+    """Re-embed recipes whose chunks are missing or stale.
+
+    Args:
+        force: Re-embed every recipe.
+    """
     await init_db()
     async with OllamaClient.for_embeddings() as embedder, AsyncSessionLocal() as db:
         report = await reindex_recipes(db, embedder, force=force)
@@ -69,7 +85,11 @@ async def _llm_status() -> None:
 
 
 def _print_invention(result: InventionResponse) -> None:
-    """Print an invented recipe and how it was validated."""
+    """Print an invented recipe and how it was validated.
+
+    Args:
+        result: The invention result.
+    """
     recipe = result.recipe
     print(f"\n{recipe.title}  [{result.strategy}, model: {result.model or 'none'}]")
     if recipe.summary:
@@ -107,7 +127,11 @@ def _print_invention(result: InventionResponse) -> None:
 
 
 async def _invent(request: InventionRequest) -> None:
-    """Invent a recipe with the configured Ollama models and print it."""
+    """Invent a recipe with the configured Ollama models and print it.
+
+    Args:
+        request: What to invent.
+    """
     await init_db()
     async with (
         OllamaClient.for_chat() as chat,
@@ -118,7 +142,15 @@ async def _invent(request: InventionRequest) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Parse arguments and run the chosen command; returns the process exit code."""
+    """Parse arguments and run the chosen command.
+
+    Args:
+        argv: Command-line arguments; `None` means `sys.argv[1:]`.
+
+    Returns:
+        The process exit code: 0 on success, 1 if a command failed (LLM, recipe source,
+        unknown recipe or no fitting invention), 2 for an invalid invention request.
+    """
     parser = argparse.ArgumentParser(
         prog="python -m app.cli", description="Recipe knowledge base tasks."
     )
